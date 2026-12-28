@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 # [Unreleased]
 ### Added
+- Shape library: **My Models**. Import GLB, GLTF (also Draco/Meshopt compressed), FBX, OBJ + MTL, STL and PLY files with the file picker or by dropping them anywhere on the page. They are stored on the device (IndexedDB, nothing is uploaded) with a thumbnail, and can be added to the scene any number of times; copies share one geometry.
+- Imported models keep their own materials and textures (*Original Materials* in the Object panel) or use the app's material, texture mapping, wireframe, physics, presets and export.
 - Object panel: every shape now shows all the values in its formula. New rows include cylinder and cone height, helicoid/shell/Dini turns, Möbius twist, ripple frequency and damping, gyroid thickness, spring taper, Lissajous phases, saddle curvature, superellipsoid exponents and KREATV width, height, depth, stand and frame.
 - All shapes except KREATV can be scaled along X, Y and Z; parametric surfaces can be drawn partially (start/end of u and v).
 - Custom shapes: formulas and u/v ranges can be edited in the Object panel; a formula with a mistake turns red and shows the reason.

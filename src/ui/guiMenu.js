@@ -4,6 +4,7 @@ import { GUI } from 'dat.gui';
 import { OBJECT_TYPES, SHAPE_ROWS, getShapeParams, getShapeLabels, getShapeKind } from '../objects/shapes.js';
 import { getGuiLabel, getCurrentLanguage } from './help.js';
 import { UV_MODES } from '../objects/surfaceTexture.js';
+import { getLoadedModel } from '../objects/models.js';
 
 export function setupGUI(params, rebuild, updateMaterial, toggleReflection, toggleWireframe, applyTransform, knotMaterial, wireframeMesh, spot, ambient, reflector, saveParams, toggleUCSGizmo, texture = {}) {
   // autoPlace:false: don't let dat.GUI mount itself at the top-right of the page.
@@ -23,7 +24,7 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
     el.textContent = getGuiLabel(label, getCurrentLanguage()) + suffix;
     el.title = el.textContent;
   };
-  geomFolder.add(params, 'objectType', OBJECT_TYPES).name('Object Type').onChange(onGeom);
+  const typeCtl = geomFolder.add(params, 'objectType', OBJECT_TYPES).name('Object Type').onChange(onGeom);
   shapeCtl.a = geomFolder.add(params, 'a', 0.1, 5.0, 0.01).onChange(onGeom);
   shapeCtl.b = geomFolder.add(params, 'b', 0.0, 2.0, 0.01).onChange(onGeom);
   shapeCtl.p = geomFolder.add(params, 'p', 1, 15, 1).onChange(onGeom);
@@ -86,6 +87,8 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
 
   // Material folder
   const matFolder = gui.addFolder('Material');
+  // Imported models can keep the materials of their file.
+  const originalCtl = matFolder.add(params, 'originalMaterial').name('Original Materials').onChange(() => { saveParams && saveParams(); updateMaterial(); refreshForShape(); });
   matFolder.add(params, 'materialType', ['Metallic', 'Opaque', 'Transparent']).onChange(() => { saveParams && saveParams(); updateMaterial(); refreshMaterialRows(); });
   matFolder.add(params, 'metalness', 0, 1, 0.01).onChange(() => { saveParams && saveParams(); updateMaterial(); });
   matFolder.add(params, 'roughness', 0, 1, 0.01).onChange(() => { saveParams && saveParams(); updateMaterial(); });
@@ -176,6 +179,13 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   // Show only the rows the selected shape uses (e.g. a sphere has no p/q, a
   // knot has no surface detail, the KREATV only has its size).
   function refreshForShape(type){
+    const isModel = getShapeKind(type || params.objectType) === 'model';
+    const hasOriginal = isModel && !!getLoadedModel(params.modelId)?.original;
+    const keepsOriginal = hasOriginal && params.originalMaterial;
+    show(typeCtl, !isModel);
+    show(originalCtl, hasOriginal);
+    matFolder.__controllers.forEach(c => { if (c !== originalCtl) show(c, !keepsOriginal); });
+    showFolder(opticsFolder, !keepsOriginal);
     const used = getShapeParams(type || params.objectType);
     Object.keys(shapeCtl).forEach(k => {
       const key = (k === 'wireframeColor' || k === 'useWireframe') ? 'wireframe' : k;

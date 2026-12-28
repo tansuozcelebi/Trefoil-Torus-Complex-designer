@@ -8,7 +8,7 @@ import { tabs as TabsConfig } from './ui/tabs.ts';
 import { setupGUI } from './ui/guiMenu.js';
 import { setupScenePanel } from './ui/scenePanel.js';
 import { setupTouchGizmo } from './ui/touchGizmo.js';
-import { getHelpHtml, getCurrentLanguage, setLanguage, languages, getTabLabel, getUILabel, getGuiLabel, getStatsLabel } from './ui/help.js';
+import { getHelpHtml, getCurrentLanguage, setLanguage, languages, getTabLabel, getUILabel, getGuiLabel, getStatsLabel, getShapeUILabel } from './ui/help.js';
 import { getAboutHtml, setAboutStats } from './ui/about.js';
 import { setupExportPanel, EXPORT_FORMATS } from './ui/exportMenu.js';
 import { setupNavbar } from './ui/navbar.js';
@@ -32,6 +32,7 @@ import { createMarble as makeMarble } from './grounds/marble.js';
 import { createStudioEnvironment } from './core/studioEnvironment.js';
 import { createCinematic } from './core/cinematic.js';
 import { SURFACE_DEFAULTS, surfaceParamsFrom, loadImageTexture, mappingUniforms, updateMapping, applyMapping } from './objects/surfaceTexture.js';
+import { ensureModel, getLoadedModel } from './objects/models.js';
 import { injectSeoContent } from './languages-seo.js';
 
 // Raycaster ve pointer tanımı sadece renderer'dan sonra olacak
@@ -650,6 +651,14 @@ function setActive(id){
 }
 
 function addObjectFromPreset(preset){
+  const isModel = preset.type === 'Model';
+  if (isModel && !getLoadedModel(preset.params?.modelId)){
+    // Read the file from the library first, then add it.
+    return ensureModel(preset.params?.modelId).then(() => addObjectFromPreset(preset)).catch(e => {
+      console.warn('Model could not be opened', e);
+      alert(getShapeUILabel('modelGone', getCurrentLanguage()));
+    });
+  }
   const id = nextId++;
   // curated pleasant palette (materialColor, wireframeColor)
   const palette = [
@@ -693,8 +702,8 @@ function addObjectFromPreset(preset){
       fresnel: params.fresnel,
       materialColor: preset.params?.materialColor ?? matColor,
       wireframeColor: preset.params?.wireframeColor ?? wireColor,
-      // view
-      useWireframe: params.useWireframe,
+      // view (imported models start without lines and don't pass that on)
+      useWireframe: isModel ? false : (getShapeKind(params.objectType) === 'model' || params.useWireframe),
       posX: preset.params?.posX ?? 0, 
       posY: preset.params?.posY ?? 0, 
       posZ: preset.params?.posZ ?? 0, 
@@ -760,7 +769,7 @@ function refreshObjectsList(){
     del.onclick = () => {
       // remove meshes from scene
       if (o.wireframe){ try { o.wireframe.geometry.dispose(); o.wireframe.material.dispose(); } catch(e){} if (o.wireframe.parent) o.wireframe.parent.remove(o.wireframe); }
-      if (o.mesh){ try { o.mesh.geometry.dispose(); o.mesh.material.dispose(); } catch(e){} if (o.mesh.parent) o.mesh.parent.remove(o.mesh); }
+      if (o.mesh){ try { o.mesh.geometry.dispose(); disposeMaterial(o.mesh.material); } catch(e){} if (o.mesh.parent) o.mesh.parent.remove(o.mesh); }
       if (o.texture) o.texture.dispose();
       objects = objects.filter(x => x.id !== o.id);
       if (activeId === o.id){ activeId = objects[0]?.id ?? null; setActive(activeId); }
@@ -1327,8 +1336,17 @@ if (onLanguageChange) onLanguageChange(relabelUI);
 // in the HDR buffer, where the same amount would glow far too much.
 const fresnelGain = { value: 1 };
 
+// Imported models can have one material per part.
+function disposeMaterial(m){ [].concat(m).forEach(x => x.dispose()); }
+
 function createMaterial(){
   const rec = getActiveRecord();
+  const model = params.objectType === 'Model' && params.originalMaterial ? getLoadedModel(params.modelId) : null;
+  if (model && model.original) return model.materials.map(m => {
+    const own = m.clone();
+    if (own.isMeshStandardMaterial) own.envMap = getStudioMap();
+    return own;
+  });
   const map = rec?.texture || null;
   const glass = params.transmission || 0;
   const mat = new THREE.MeshPhysicalMaterial({
@@ -1389,6 +1407,7 @@ imageInput.addEventListener('change', async () => {
 function setObjectTexture(rec, tex){
   if (rec.texture) rec.texture.dispose();
   rec.texture = tex;
+  if (tex && params.objectType === 'Model'){ params.originalMaterial = false; refreshForShape(); }
   if (rec.id !== activeId) setActive(rec.id);
   if (tex){ params.useWireframe = false; toggleWireframe(false); } // the lines would cover the image
   saveParamsToActive();
@@ -1410,7 +1429,7 @@ function rebuild(){
   if (knotMesh){
     // dispose previous mesh geometry/material safely
     try { if (knotMesh.geometry) knotMesh.geometry.dispose(); } catch(e) {}
-    try { if (knotMesh.material) knotMesh.material.dispose(); } catch(e) {}
+    try { if (knotMesh.material) disposeMaterial(knotMesh.material); } catch(e) {}
     // removing knotMesh also removes child wireframeMesh if attached
     if (knotMesh.parent) knotMesh.parent.remove(knotMesh);
     else scene.remove(knotMesh);
@@ -1439,7 +1458,7 @@ function rebuild(){
   if (lastShapeError) console.warn('[shape]', lastShapeError);
   try { window.dispatchEvent(new CustomEvent('tc-shape-built', { detail: { type: params.objectType, error: lastShapeError } })); } catch(e) {}
   // center geometry so the object is centered at origin
-  if (knotGeometry && typeof knotGeometry.center === 'function'){
+  if (knotGeometry && shapeKind !== 'model'){ // models are centred on import
     knotGeometry.center();
     knotGeometry.computeBoundingSphere();
   }
@@ -1484,14 +1503,7 @@ function rebuild(){
   }
 
   // wireframe overlay as child of knotMesh so centers/d transforms match exactly
-  // Box models (KREATV) read better with just their outline edges.
-  const geo2 = shapeKind === 'tv' ? new THREE.EdgesGeometry(knotGeometry, 20) : new THREE.WireframeGeometry(knotGeometry);
-  const mat2 = new THREE.LineBasicMaterial({ color: new THREE.Color(params.wireframeColor), transparent: true, opacity: 0.6 });
-  wireframeMesh = new THREE.LineSegments(geo2, mat2);
-  wireframeMesh.renderOrder = 1;
-  knotMesh.add(wireframeMesh);
-  wireframeMesh.visible = params.useWireframe;
-
+  if (shapeKind !== 'model') createWireframe();
   toggleWireframe(params.useWireframe);
   // Object panel shows only the rows this shape uses.
   try { refreshForShape(params.objectType); } catch(e) {}
@@ -1528,7 +1540,7 @@ function applyTransform(){
 
 function updateMaterial(){
   if (!knotMaterial) return;
-  knotMaterial.dispose();
+  disposeMaterial(knotMaterial);
   knotMaterial = createMaterial();
   if (knotMesh) knotMesh.material = knotMaterial;
   const rec = getActiveRecord();
@@ -1539,7 +1551,33 @@ function updateMaterial(){
   }
 }
 
+function createWireframe(){
+  const kind = getShapeKind(params.objectType);
+  let geo;
+  if (kind === 'model'){
+    // Imported models can be huge: list every triangle's edges without merging.
+    const src = knotGeometry.index.array, lines = new Uint32Array(src.length * 2);
+    for (let i = 0, k = 0; i < src.length; i += 3){
+      lines[k++] = src[i]; lines[k++] = src[i + 1]; lines[k++] = src[i + 1]; lines[k++] = src[i + 2]; lines[k++] = src[i + 2]; lines[k++] = src[i];
+    }
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', knotGeometry.attributes.position.clone());
+    geo.setIndex(new THREE.BufferAttribute(lines, 1));
+  } else {
+    // Box models (KREATV) read better with just their outline edges.
+    geo = kind === 'tv' ? new THREE.EdgesGeometry(knotGeometry, 20) : new THREE.WireframeGeometry(knotGeometry);
+  }
+  const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(params.wireframeColor), transparent: true, opacity: 0.6 });
+  wireframeMesh = new THREE.LineSegments(geo, mat);
+  wireframeMesh.renderOrder = 1;
+  knotMesh.add(wireframeMesh);
+  const rec = getActiveRecord();
+  if (rec) rec.wireframe = wireframeMesh;
+}
+
 function toggleWireframe(v){
+  // Models get their wireframe the first time it is shown.
+  if (v && !wireframeMesh && knotMesh) createWireframe();
   if (!wireframeMesh) return;
   wireframeMesh.visible = v;
 }
@@ -1963,12 +2001,20 @@ function restActiveOnGround(){
   try { gui.updateDisplay(); } catch(e) {}
 }
 function addShapeFromLibrary(type, name, desc, defaults){
-  const [sx, sz] = SHAPE_SLOTS[objects.length % SHAPE_SLOTS.length];
+  const n = objects.length, [sx, z0] = SHAPE_SLOTS[n % SHAPE_SLOTS.length];
+  const sz = z0 - Math.floor(n / SHAPE_SLOTS.length) * 14; // further rows behind the first
   addObjectFromPreset({ name, desc, type, params: { ...defaults, posX: sx, posY: 0, posZ: sz, rotX: 0, rotY: 0, rotZ: 0 } });
   restActiveOnGround();
   updateStats();
 }
+// Imported models: any number of copies, all sharing one geometry.
+async function addModelFromLibrary({ id, name }){
+  const { original } = await ensureModel(id);
+  addShapeFromLibrary('Model', name, '', { modelId: id, originalMaterial: original, a: 2 });
+}
 setupShapeLibrary(panels['Shapes'], {
+  addModel: addModelFromLibrary,
+  open: () => showTab('Shapes'),
   getLang: getCurrentLanguage,
   getParams: () => params,
   onLanguageChange,

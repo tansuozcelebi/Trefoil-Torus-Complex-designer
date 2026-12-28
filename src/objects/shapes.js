@@ -5,6 +5,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TrefoilCurve } from './trefoil.js';
 import { SeptafoilCurve } from './septafoil.js';
 import { buildKreaTvGeometry } from './kreatv.js';
+import { getLoadedModel } from './models.js';
 
 // Shape library: every object type the designer can build, grouped by kind.
 //   curve      — closed/open 3D curve swept into a tube (supports joint weighting)
@@ -12,6 +13,7 @@ import { buildKreaTvGeometry } from './kreatv.js';
 //   explicit   — height field z = f(x, y)
 //   implicit   — level set F(x, y, z) = 0 (polygonised with marching cubes)
 //   custom-*   — user formulas for the three surface kinds
+//   model      — an imported file (GLB, FBX, OBJ, …; see models.js)
 //   tv         — KREATV, a TV model whose screen plays a video (see kreatv.js)
 // Surfaces use the math convention (z up) and are mapped to three.js (y up).
 
@@ -172,6 +174,8 @@ byId.set('Custom Implicit', { kind: 'custom-implicit' });
 byId.set('Custom Explicit', { kind: 'custom-explicit' });
 byId.set('BaskınFoil', { kind: 'ribbon', def: RIBBON });
 MODELS.forEach(d => byId.set(d.id, { kind: 'tv', def: d }));
+// Imported models are added from the library, not from the Object Type list.
+byId.set('Model', { kind: 'model', def: { id: 'Model', uses: ['a'], labels: { a: 'Size' } } });
 
 // Values shared by all shapes of a kind.
 const SCALE_PARAMS = [['scaleX', 'Scale', ' X', 1, 0.1, 4, 0.01], ['scaleY', 'Scale', ' Y', 1, 0.1, 4, 0.01], ['scaleZ', 'Scale', ' Z', 1, 0.1, 4, 0.01]];
@@ -195,6 +199,7 @@ export const SHAPE_PARAM_DEFAULTS = {
   customExplicit: 'sin(x) * cos(y)',
   customX: '(2 + cos(v)) * cos(u)', customY: '(2 + cos(v)) * sin(u)', customZ: 'sin(v)',
   uMin: 0, uMax: 6.2832, vMin: 0, vMax: 6.2832,
+  modelId: '', originalMaterial: true,
   ...Object.fromEntries(SHAPE_ROWS.map(r => [r.key, r.def]))
 };
 export const SHAPE_PARAM_KEYS = Object.keys(SHAPE_PARAM_DEFAULTS);
@@ -213,6 +218,7 @@ const KIND_EXTRAS = {
   'custom-parametric': ['customX', 'customY', 'customZ', 'uMin', 'uMax', 'vMin', 'vMax', 'surfSegments', 'wireframe'],
   'custom-explicit': ['customExplicit', 'surfSegments', 'bound', 'wireframe'],
   'custom-implicit': ['customF', 'resolution', 'bound', 'wireframe'],
+  model: ['originalMaterial', 'wireframe'],
   tv: ['wireframe']
 };
 export function getShapeParams(type){
@@ -469,6 +475,13 @@ function buildUnscaled(P, opts){
       return { geometry, kind };
     }
     if (kind === 'ribbon') return { geometry: ribbonGeometry(P, Math.max(16, Math.round(opts.uSegments || P.uSegments || 400))), kind };
+    if (kind === 'model'){
+      const model = getLoadedModel(P.modelId);
+      if (!model) throw new Error('Model is not loaded');
+      // Unscaled copies share one geometry; a resized one needs its own.
+      const resized = P.a !== 2 || P.scaleX !== 1 || P.scaleY !== 1 || P.scaleZ !== 1;
+      return { geometry: resized ? model.geometry.clone().scale(P.a / 2, P.a / 2, P.a / 2) : model.geometry, kind };
+    }
     if (kind === 'tv') return { geometry: buildKreaTvGeometry(P), kind };
     if (kind === 'parametric'){
       // Only part of the surface can be drawn; an empty range would be invisible.
