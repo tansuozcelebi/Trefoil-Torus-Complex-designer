@@ -26,6 +26,8 @@ import { createRoom as makeRoom } from './grounds/room.js';
 import { createFunnel as makeFunnel } from './grounds/funnel.js';
 import { createGranite as makeGranite } from './grounds/granite.js';
 import { createClearwater as makeClearwater } from './grounds/clearwater.js';
+import { createSurfaceReflection } from './grounds/surfaceReflection.js';
+import { getGroundStats } from './grounds/groundStats.js';
 import { injectSeoContent } from './languages-seo.js';
 
 // Raycaster ve pointer tanımı sadece renderer'dan sonra olacak
@@ -218,7 +220,7 @@ const initScenePanel = () => {
     addObjectFromPreset,
     (v) => {
       params.reflectorOpacity = v;
-      if (reflector && reflector.material){ reflector.material.transparent = v < 1.0; reflector.material.opacity = v; }
+      applyReflection();
       try { saveParamsToActive(); } catch(e) {}
     }
   );
@@ -319,6 +321,16 @@ function updateStats(){
     });
   } catch(e) {}
   const L = (k) => getStatsLabel(k, lang);
+  // Environment: the ground currently shown (updateStats also runs before it exists)
+  let env = null, envNotes = '';
+  try {
+    const groundMesh = { Flat: ground, Sea: seaObj?.mesh, Granite: graniteObj?.mesh, Math: mathObj?.mesh, Room: roomObj?.mesh, Funnel: funnelObj?.mesh }[currentGroundStyle];
+    const water = currentGroundStyle === 'Clearwater' && clearwater ? clearwater.stats() : null;
+    env = water || getGroundStats(groundMesh);
+    const reflects = currentGroundStyle === 'Sea' || currentGroundStyle === 'Granite' || !!params.showReflection;
+    envNotes = `${L('reflection')}: ${reflects ? '✓' : '–'}`
+      + (water ? ` · ×${CLEARWATER_SCALE} · ${water.width}×${water.height} px` : '');
+  } catch(e) {}
   const th = 'text-align:right; padding:3px 6px; font-weight:600; opacity:0.75; font-size:11px;';
   const td = 'text-align:right; padding:3px 6px; font-variant-numeric:tabular-nums;';
   const rowh = 'text-align:left; padding:3px 6px; opacity:0.85;';
@@ -331,6 +343,10 @@ function updateStats(){
     + `</tr></thead><tbody>`
     + `<tr><td style="${rowh} color:#9fd0ff;">${L('active')}</td><td style="${td}">${fmt(av)}</td><td style="${td}">${fmt(af)}</td></tr>`
     + `<tr style="border-top:1px solid rgba(255,255,255,0.10);"><td style="${rowh} color:#9fd0a0;">${L('scene')} <span style="opacity:0.6">(${count} ${L('objects')})</span></td><td style="${td} color:#9fd0a0;">${fmt(tv)}</td><td style="${td} color:#9fd0a0;">${fmt(tf)}</td></tr>`
+    + (env
+      ? `<tr style="border-top:1px solid rgba(255,255,255,0.10);"><td style="${rowh} color:#ffd39f;">${getTabLabel('Environment', lang)} <span style="opacity:0.6">(${currentGroundStyle})</span></td><td style="${td} color:#ffd39f;">${fmt(env.vertices)}</td><td style="${td} color:#ffd39f;">${fmt(env.faces)}</td></tr>`
+        + `<tr><td colspan="3" style="padding:0 6px 3px; font-size:11px; color:#ffd39f; opacity:0.75;">${envNotes}</td></tr>`
+      : '')
     + `</tbody></table>`;
   fpsLabel.textContent = L('fps');
   statsVersion.textContent = APP_VERSION;
@@ -438,6 +454,7 @@ const kreaTv = createKreaTvLayer({ scene, camera, before: container });
 let clearwater = null;         // Clearwater instance {start,stop,resize,dispose}
 let clearwaterCanvas = null;   // its dedicated background canvas
 let _cwSavedMaxPolar = null;   // OrbitControls.maxPolarAngle before Clearwater
+const CLEARWATER_SCALE = 3;    // world units per water metre: larger waves and stones, less detail to draw
 function enterClearwater(){
   if (!clearwaterCanvas){
     clearwaterCanvas = document.createElement('canvas');
@@ -455,7 +472,7 @@ function enterClearwater(){
         if (!clearwater || currentGroundStyle !== 'Clearwater') return;
         const strength = Math.min(0.22, 0.05 + speed * 0.03);
         const size = Math.min(0.05, 0.02 + speed * 0.004);
-        clearwater.dropAt(x, z, size, strength);
+        clearwater.dropAt(x / CLEARWATER_SCALE, z / CLEARWATER_SCALE, size, strength);
       });
     }
     catch(e){ console.error('Clearwater init failed', e); clearwater = null; }
@@ -1480,27 +1497,66 @@ scene.add(grid);
 grid.visible = false;
 
 
+// Reflections always come from the current environment's own surface:
+//  - flat floors (Flat, Granite, Room, Clearwater): a planar mirror blended over the floor
+//  - curved floors (Funnel, Math): the ground material traces them itself
+//  - Sea: its water already reflects the scene, so nothing is added
+const PLANAR_GROUNDS = ['Flat', 'Granite', 'Room', 'Clearwater'];
+const GRANITE_POLISH = 0.22; // granite is always a little reflective
+let surfaceReflection = null;
+function getSurfaceReflection(){
+  return surfaceReflection || (surfaceReflection = createSurfaceReflection(renderer, scene));
+}
+
 function toggleReflection(v){
-  if (v){
-    if (!reflector){
-      const geometry = new THREE.PlaneGeometry(groundSize, groundSize);
-      reflector = new Reflector(geometry, {
-        // smaller clip bias reduces self-reflection artifacts
-        clipBias: 0.001,
-        // clamp render target sizes
-        textureWidth: Math.min(1024, Math.max(512, Math.floor(window.innerWidth * window.devicePixelRatio))),
-        textureHeight: Math.min(1024, Math.max(512, Math.floor(window.innerHeight * window.devicePixelRatio))),
-        color: 0x777777,
-        recursion: 0
-      });
-      reflector.rotation.x = -Math.PI / 2;
-      reflector.position.y = ground.position.y + 0.001;
-      // make reflector slightly transparent so the underlying checkerboard remains visible
-      reflector.material.transparent = params.reflectorOpacity < 1.0;
-      reflector.material.opacity = params.reflectorOpacity;
-      scene.add(reflector);
+  params.showReflection = !!v;
+  applyReflection();
+}
+
+// The stock Reflector shader is always opaque and would hide the floor; this
+// one honours the opacity and stays clear where nothing is reflected over water.
+function makeReflector(){
+  const base = Reflector.ReflectorShader;
+  const r = new Reflector(new THREE.PlaneGeometry(groundSize, groundSize), {
+    // smaller clip bias reduces self-reflection artifacts
+    clipBias: 0.001,
+    // clamp render target sizes
+    textureWidth: Math.min(1024, Math.max(512, Math.floor(window.innerWidth * window.devicePixelRatio))),
+    textureHeight: Math.min(1024, Math.max(512, Math.floor(window.innerHeight * window.devicePixelRatio))),
+    color: 0x777777,
+    shader: {
+      ...base,
+      uniforms: { ...base.uniforms, opacity: { value: 1 } },
+      fragmentShader: base.fragmentShader
+        .replace('uniform vec3 color;', 'uniform vec3 color;\nuniform float opacity;')
+        .replace('blendOverlay( base.rgb, color ), 1.0 )', 'blendOverlay( base.rgb, color ), base.a * opacity )')
     }
-    // while reflection is active, limit far distance and orbit range to avoid far-haze in the reflection
+  });
+  r.rotation.x = -Math.PI / 2;
+  r.material.transparent = true;
+  r.material.depthWrite = false;
+  scene.add(r);
+  return r;
+}
+
+function applyReflection(){
+  const style = currentGroundStyle;
+  const on = !!params.showReflection;
+  const planar = PLANAR_GROUNDS.includes(style) && (on || style === 'Granite');
+  const curved = on && (style === 'Funnel' || style === 'Math');
+  const opacity = params.reflectorOpacity ?? 0.6;
+
+  if (planar){
+    if (!reflector) reflector = makeReflector();
+    reflector.material.uniforms.opacity.value = on ? opacity : GRANITE_POLISH;
+    reflector.position.y = ground.position.y + 0.02; // clear of the floor: no z-fighting
+    reflector.scale.setScalar(style === 'Room' ? 50 / groundSize : 1); // stay inside the walls
+  }
+  if (reflector) reflector.visible = planar;
+  if (curved || surfaceReflection) getSurfaceReflection().setOpacity(curved ? opacity : 0);
+
+  // while reflection is active, limit far distance and orbit range to avoid far-haze in the reflection
+  if (planar || curved){
     if (_savedCameraFar === null) _savedCameraFar = camera.far;
     camera.far = Math.min(camera.far, 300);
     camera.updateProjectionMatrix();
@@ -1508,15 +1564,9 @@ function toggleReflection(v){
       if (_savedMaxDistance === null) _savedMaxDistance = controls.maxDistance ?? null;
       controls.maxDistance = Math.min(50, _savedMaxDistance || 50);
     }
-    // keep ground visible and just show the reflector over it
-    ground.visible = true;
-    if (reflector) reflector.visible = true;
   } else {
-    if (reflector) reflector.visible = false;
-    // restore camera/controls distances
     if (_savedCameraFar !== null){ camera.far = _savedCameraFar; camera.updateProjectionMatrix(); _savedCameraFar = null; }
     if (controls && _savedMaxDistance !== null){ controls.maxDistance = _savedMaxDistance; _savedMaxDistance = null; }
-    ground.visible = true;
   }
 }
 
@@ -1542,7 +1592,6 @@ function setGroundStyle(style){
   if (funnelObj){ scene.remove(funnelObj.mesh); funnelObj.dispose?.(); funnelObj = null; }
   if (graniteObj){ scene.remove(graniteObj.mesh); graniteObj.dispose?.(); graniteObj = null; }
   if (style !== 'Clearwater') exitClearwater();
-  if (reflector) { reflector.visible = false; }
   ground.visible = false;
   // Shadow-catcher off by default; enabled only for surfaces that can't
   // receive shadows on their own material (the sea shader).
@@ -1570,22 +1619,9 @@ function setGroundStyle(style){
     graniteObj = makeGranite(ground.position.y, renderer);
     scene.add(graniteObj.mesh);
     graniteObj.mesh.receiveShadow = true;
-    // Polished granite: a subtle reflection blended over the stone.
-    params.reflectorOpacity = 0.22;
-    toggleReflection(true);
-    // toggleReflection re-shows the checker ground (needed for the Flat reflection
-    // mode); for granite the stone IS the floor, so hide the checker again and
-    // lift the reflector clear of the granite to avoid z-fighting/flicker.
-    ground.visible = false;
-    if (reflector){
-      reflector.position.y = ground.position.y + 0.02;
-      // toggleReflection only sets opacity when it first creates the reflector,
-      // so apply it here too (otherwise a later visit keeps the old value).
-      reflector.material.transparent = true;
-      reflector.material.opacity = params.reflectorOpacity;
-    }
   } else if (style === 'Math'){
     mathObj = makeMath(ground.position.y);
+    getSurfaceReflection().attach(mathObj.mesh.material);
     scene.add(mathObj.mesh);
     if (mathObj.wireframe) scene.add(mathObj.wireframe);
     // Sadece matematiksel yüzey gölge alacak, planar shadowReceiver gizlenir
@@ -1601,6 +1637,7 @@ function setGroundStyle(style){
     ground.visible = false;
   } else if (style === 'Funnel'){
     funnelObj = makeFunnel(ground.position.y);
+    getSurfaceReflection().attach(funnelObj.mesh.material);
     scene.add(funnelObj.mesh);
     // Shadow should fall onto the funnel surface, not the flat plane
     ground.visible = false;
@@ -1611,6 +1648,8 @@ function setGroundStyle(style){
     if (shadowReceiver) shadowReceiver.visible = false;
     enterClearwater();
   }
+
+  applyReflection();
 
   // If physics is running, refresh the terrain collider for the new surface so
   // objects collide with the mathematical surface (and revert to flat otherwise),
@@ -1634,6 +1673,7 @@ function createMathSurface(){
     mathObj.dispose();
   }
   mathObj = makeMath(ground.position.y);
+  getSurfaceReflection().attach(mathObj.mesh.material);
   scene.add(mathObj.mesh);
   scene.add(mathObj.wireframe);
 }
@@ -1754,8 +1794,8 @@ function animate(){
     const len = Math.hypot(dx, dy, dz) || 1;
     dx /= len; dy /= len; dz /= len;
     clearwater.setCamera({
-      px: P.x, pz: P.z,
-      h: P.y - ground.position.y,
+      px: P.x / CLEARWATER_SCALE, pz: P.z / CLEARWATER_SCALE,
+      h: (P.y - ground.position.y) / CLEARWATER_SCALE,
       yaw: Math.atan2(dx, -dz),
       pitch: Math.asin(Math.max(-1, Math.min(1, dy))),
       vfov: THREE.MathUtils.degToRad(camera.fov)
@@ -1767,7 +1807,7 @@ function animate(){
         const m = l.mesh; if (!m) continue;
         const prevY = m.userData.__cwPrevY;
         if (prevY !== undefined && prevY > surfaceY && m.position.y <= surfaceY){
-          clearwater.dropAt(m.position.x, m.position.z, 0.04, 0.18);
+          clearwater.dropAt(m.position.x / CLEARWATER_SCALE, m.position.z / CLEARWATER_SCALE, 0.04, 0.18);
         }
         m.userData.__cwPrevY = m.position.y;
       }
@@ -1781,11 +1821,8 @@ function animate(){
     seaObj.setTime(now);
   }
 
-  // keep reflector aligned with active flat ground
-  if (reflector && currentGroundStyle === 'Flat'){
-    reflector.position.copy(ground.position);
-    reflector.rotation.copy(ground.rotation);
-  }
+  // capture the objects for the curved grounds' reflections (no-op when off)
+  if (surfaceReflection) surfaceReflection.update(objects.map(o => o.mesh).filter(Boolean));
 
   renderer.render(scene, camera);
   kreaTv.render();

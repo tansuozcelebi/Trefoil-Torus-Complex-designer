@@ -249,7 +249,9 @@ function stepRipples(shiftUV){
 }
 
 /* ---------------- Caustics ---------------- */
-const G = 256, C = 1024;
+// The app shows the water at 3x scale, so a third of the grid lines give the same
+// on-screen density with a ninth of the triangles (drawn 27 times per frame).
+const G = 86, C = 512;
 const causRT = rt(C,C,gl.RGBA16F,{wrap:gl.REPEAT, mip:true, aniso:8});
 const gridVAO = gl.createVertexArray(); gl.bindVertexArray(gridVAO);
 {
@@ -743,7 +745,9 @@ function renderGlare(){
 }
 let W=0, H=0, scale = 1.0, hdrRT, qA, qS, qB, qC, streakRT, b1, b2, b2t;
 const DPR = Math.min(window.devicePixelRatio||1, 2);
-let quality = FIXED_T!==null ? 1.0 : (DPR > 1.5 ? 0.72 : 0.95);
+// Render resolution relative to the screen; the magnified water has little fine detail to lose.
+const QMAX = 0.75, QMIN = 0.35;
+let quality = FIXED_T!==null ? 1.0 : (DPR > 1.5 ? 0.5 : 0.7);
 function alloc(){
   const cw = Math.max(1, Math.round(vw()*DPR*quality)), ch = Math.max(1, Math.round(vh()*DPR*quality));
   if (cw===W && ch===H) return;
@@ -762,8 +766,8 @@ function post(t){
   gl.disable(gl.BLEND);
   gl.useProgram(pBright.p); bindT(0,hdrRT.t); gl.uniform1i(pBright.u.uSrc,0);
   target(qA); gl.uniform1f(pBright.u.uThr, 2.5); fullscreen();
-  // the glare is the heaviest post step: on phones refresh it every other frame (every third when struggling)
-  const every = FIXED_T!==null ? 1 : (quality < 0.55 ? 3 : (DPR > 1.5 ? 2 : 1));
+  // the glare is the heaviest post step (~70 passes): refresh it every third frame (every fourth when struggling)
+  const every = FIXED_T!==null ? 1 : (quality < 0.45 ? 4 : 3);
   if (GLARE_ON && (glareTick++ % every === 0)) renderGlare();
   // bloom
   gl.useProgram(pBlur.p); gl.uniform1i(pBlur.u.uSrc,0);
@@ -877,9 +881,9 @@ function frame(now){
   // adaptive resolution
   if (FIXED_T===null){
     ftAvg = ftAvg*0.95 + (dt*1000)*0.05; frames++;
-    if (frames > 90){
-      if (ftAvg > 21 && quality > 0.42){ quality = Math.max(0.42, quality*0.87); alloc(); frames = 0; }
-      else if (ftAvg < 14.5 && quality < 1.0){ quality = Math.min(1.0, quality*1.06); alloc(); frames = 0; }
+    if (frames > 45){
+      if (ftAvg > 21 && quality > QMIN){ quality = Math.max(QMIN, quality*0.87); alloc(); frames = 0; }
+      else if (ftAvg < 14.5 && quality < QMAX){ quality = Math.min(QMAX, quality*1.06); alloc(); frames = 0; }
     }
     if (DEBUG && frames%15===0) $dbg.textContent = `${(1000/ftAvg).toFixed(0)} fps · ${W}×${H} · q ${quality.toFixed(2)}`;
   }
@@ -950,5 +954,8 @@ function frame(now){
     return true;
   }
 
-  return { start, stop, resize, dispose, setCamera, dropAt, tick, setExternalDrive, get running(){ return _running; } };
+  // Mesh size of the simulated surface and current render resolution (statistics panel).
+  const stats = () => ({ vertices: (G+1)*(G+1), faces: G*G*2, width: W, height: H });
+
+  return { stats, start, stop, resize, dispose, setCamera, dropAt, tick, setExternalDrive, get running(){ return _running; } };
 }

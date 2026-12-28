@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 
 # [Unreleased]
+### Added
+- Statistics panel: an **Environment** row with the current ground's vertices and faces, whether it reflects, and for Clearwater its scale and render resolution.
+
+### Fixed
+- Reflections come from the environment's own surface: on Funnel and Mathematical surface they follow the curve instead of a flat mirror covering it, and they stay on when switching environments.
+- The flat mirror was fully opaque: it hid the granite texture and ignored *Reflection opacity*, and flickered against the Flat ground.
+- Clearwater frame rate: the water is shown at 3× scale with a ninth of the surface triangles, a lower render resolution, and sun glare refreshed every third frame.
+
 ### Changed
 - Gizmo panel: the Hide/Show button moved from the bottom of the panel into its header, next to ✕. Hidden, only the header remains.
 - Object panel stays open when clicking elsewhere (scene, gizmo, statistics). It closes with the new ✕ in its header, **Esc**, or by opening another tab; the header stays visible while the panel is scrolled.
