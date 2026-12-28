@@ -26,6 +26,12 @@ import { createRoom as makeRoom } from './grounds/room.js';
 import { createFunnel as makeFunnel } from './grounds/funnel.js';
 import { createGranite as makeGranite } from './grounds/granite.js';
 import { createClearwater as makeClearwater } from './grounds/clearwater.js';
+import { createSurfaceReflection } from './grounds/surfaceReflection.js';
+import { getGroundStats } from './grounds/groundStats.js';
+import { createMarble as makeMarble } from './grounds/marble.js';
+import { createStudioEnvironment } from './core/studioEnvironment.js';
+import { createCinematic } from './core/cinematic.js';
+import { SURFACE_DEFAULTS, surfaceParamsFrom, loadImageTexture, mappingUniforms, updateMapping, applyMapping } from './objects/surfaceTexture.js';
 import { injectSeoContent } from './languages-seo.js';
 
 // Raycaster ve pointer tanımı sadece renderer'dan sonra olacak
@@ -155,7 +161,7 @@ style.textContent = `
 document.head.appendChild(style);
 
 // Initialize navbar module - replaces ~560 lines of inline navbar setup code
-const { navBar, panels, showTab, activeInfo, updateLanguage, onLanguageChange } = setupNavbar();
+const { navBar, panels, showTab, hidePanel, activeInfo, updateLanguage, onLanguageChange } = setupNavbar();
 
 // Environment panel will receive the toolbar
 const envPanel = panels['Environment'];
@@ -164,10 +170,20 @@ const objectPanel = panels['Object'];
 if (objectPanel){
   const objHandle = document.createElement('div');
   objHandle.className = 'tc-obj-handle';
-  objHandle.textContent = '⇕ ' + getUILabel('objectDrag', getCurrentLanguage());
+  const objTitle = document.createElement('span');
+  objTitle.className = 'tc-obj-title';
+  objTitle.textContent = '⇕ ' + getUILabel('objectDrag', getCurrentLanguage());
+  const objClose = makeCloseButton(getUILabel('close', getCurrentLanguage()));
+  objClose.classList.add('tc-obj-close');
+  objClose.style.fontSize = '14px';
+  objClose.style.padding = '5px 8px';
+  objClose.addEventListener('pointerdown', (e) => e.stopPropagation()); // not a drag
+  objClose.addEventListener('click', () => hidePanel('Object'));
+  objHandle.append(objTitle, objClose);
   // touch-action:none lets the header be dragged on touch devices (otherwise the
   // browser treats the touch as a scroll and pointermove never fires).
-  objHandle.style.cssText = 'cursor:move; user-select:none; touch-action:none; font-size:12px; opacity:0.85; padding:6px 8px 8px; margin:-2px -2px 8px; border-bottom:1px solid rgba(255,255,255,0.1);';
+  // Sticky, so the title and ✕ stay reachable while a long panel is scrolled.
+  objHandle.style.cssText = 'position:sticky; top:-12px; z-index:2; display:flex; align-items:center; justify-content:space-between; cursor:move; user-select:none; touch-action:none; font-size:12px; color:rgba(255,255,255,0.85); background:#16161c; padding:8px 8px 8px 14px; margin:-12px -12px 8px; border-bottom:1px solid rgba(255,255,255,0.1);';
   objectPanel.insertBefore(objHandle, objectPanel.firstChild);
   let od=false, odx=0, ody=0;
   objHandle.addEventListener('pointerdown',(e)=>{
@@ -208,7 +224,7 @@ const initScenePanel = () => {
     addObjectFromPreset,
     (v) => {
       params.reflectorOpacity = v;
-      if (reflector && reflector.material){ reflector.material.transparent = v < 1.0; reflector.material.opacity = v; }
+      applyReflection();
       try { saveParamsToActive(); } catch(e) {}
     }
   );
@@ -309,6 +325,16 @@ function updateStats(){
     });
   } catch(e) {}
   const L = (k) => getStatsLabel(k, lang);
+  // Environment: the ground currently shown (updateStats also runs before it exists)
+  let env = null, envNotes = '';
+  try {
+    const groundMesh = { Flat: ground, Sea: seaObj?.mesh, Granite: graniteObj?.mesh, Math: mathObj?.mesh, Room: roomObj?.mesh, Funnel: funnelObj?.mesh, Mermer: marbleObj?.mesh }[currentGroundStyle];
+    const water = currentGroundStyle === 'Clearwater' && clearwater ? clearwater.stats() : null;
+    env = water || getGroundStats(groundMesh);
+    const reflects = currentGroundStyle === 'Sea' || currentGroundStyle === 'Granite' || currentGroundStyle === 'Mermer' || !!params.showReflection;
+    envNotes = `${L('reflection')}: ${reflects ? '✓' : '–'}`
+      + (water ? ` · ×${CLEARWATER_SCALE} · ${water.width}×${water.height} px` : '');
+  } catch(e) {}
   const th = 'text-align:right; padding:3px 6px; font-weight:600; opacity:0.75; font-size:11px;';
   const td = 'text-align:right; padding:3px 6px; font-variant-numeric:tabular-nums;';
   const rowh = 'text-align:left; padding:3px 6px; opacity:0.85;';
@@ -321,6 +347,10 @@ function updateStats(){
     + `</tr></thead><tbody>`
     + `<tr><td style="${rowh} color:#9fd0ff;">${L('active')}</td><td style="${td}">${fmt(av)}</td><td style="${td}">${fmt(af)}</td></tr>`
     + `<tr style="border-top:1px solid rgba(255,255,255,0.10);"><td style="${rowh} color:#9fd0a0;">${L('scene')} <span style="opacity:0.6">(${count} ${L('objects')})</span></td><td style="${td} color:#9fd0a0;">${fmt(tv)}</td><td style="${td} color:#9fd0a0;">${fmt(tf)}</td></tr>`
+    + (env
+      ? `<tr style="border-top:1px solid rgba(255,255,255,0.10);"><td style="${rowh} color:#ffd39f;">${getTabLabel('Environment', lang)} <span style="opacity:0.6">(${currentGroundStyle})</span></td><td style="${td} color:#ffd39f;">${fmt(env.vertices)}</td><td style="${td} color:#ffd39f;">${fmt(env.faces)}</td></tr>`
+        + `<tr><td colspan="3" style="padding:0 6px 3px; font-size:11px; color:#ffd39f; opacity:0.75;">${envNotes}</td></tr>`
+      : '')
     + `</tbody></table>`;
   fpsLabel.textContent = L('fps');
   statsVersion.textContent = APP_VERSION;
@@ -400,6 +430,7 @@ const seaBtn = makeBtn('Sea Wave', () => setGroundStyle('Sea'));
 const mathBtn = makeBtn('Mathematical surface', () => setGroundStyle('Math'));
 const roomBtn = makeBtn('Room', () => setGroundStyle('Room'));
 const funnelBtn = makeBtn('Funnel', () => setGroundStyle('Funnel'));
+const marbleBtn = makeBtn('Mermer', () => setGroundStyle('Mermer'));
 const clearwaterBtn = makeBtn('Clearwater', () => setGroundStyle('Clearwater'));
 toolbar.appendChild(flatBtn);
 toolbar.appendChild(graniteBtn);
@@ -408,6 +439,29 @@ toolbar.appendChild(mathBtn);
 toolbar.appendChild(roomBtn);
 toolbar.appendChild(funnelBtn);
 toolbar.appendChild(clearwaterBtn);
+toolbar.appendChild(marbleBtn);
+
+// Look switches: usable in every environment, turned on together by Mermer.
+const look = { hdr: false, fill: false, motionBlur: false };
+let lookBeforeMarble = null;
+const lookBox = document.createElement('div');
+lookBox.style.cssText = 'display:flex; flex-direction:column; gap:8px; margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.12);';
+const lookInputs = {};
+const LOOK_LABELS = { hdr: 'HDR (Realistic)', fill: 'Fill Light', motionBlur: 'Motion Blur' };
+Object.keys(LOOK_LABELS).forEach(key => {
+  const row = document.createElement('label');
+  row.style.cssText = 'display:flex; align-items:center; gap:8px; cursor:pointer;';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.dataset.look = key;
+  const text = document.createElement('span');
+  text.textContent = getGuiLabel(LOOK_LABELS[key], getCurrentLanguage());
+  box.addEventListener('change', () => { look[key] = box.checked; applyLook(); });
+  row.append(box, text);
+  lookBox.appendChild(row);
+  lookInputs[key] = { box, text };
+});
+envPanel.appendChild(lookBox);
 
 const { renderer, scene, camera } = createRendererAndScene(container);
 const SCENE_BG = new THREE.Color(0x0b0f14);
@@ -428,6 +482,7 @@ const kreaTv = createKreaTvLayer({ scene, camera, before: container });
 let clearwater = null;         // Clearwater instance {start,stop,resize,dispose}
 let clearwaterCanvas = null;   // its dedicated background canvas
 let _cwSavedMaxPolar = null;   // OrbitControls.maxPolarAngle before Clearwater
+const CLEARWATER_SCALE = 3;    // world units per water metre: larger waves and stones, less detail to draw
 function enterClearwater(){
   if (!clearwaterCanvas){
     clearwaterCanvas = document.createElement('canvas');
@@ -445,7 +500,7 @@ function enterClearwater(){
         if (!clearwater || currentGroundStyle !== 'Clearwater') return;
         const strength = Math.min(0.22, 0.05 + speed * 0.03);
         const size = Math.min(0.05, 0.02 + speed * 0.004);
-        clearwater.dropAt(x, z, size, strength);
+        clearwater.dropAt(x / CLEARWATER_SCALE, z / CLEARWATER_SCALE, size, strength);
       });
     }
     catch(e){ console.error('Clearwater init failed', e); clearwater = null; }
@@ -475,7 +530,22 @@ const pmremGenerator = new THREE.PMREMGenerator(renderer);
 pmremGenerator.compileEquirectangularShader();
 
 // Lights
-const { ambient, spot } = createLights(scene);
+const { ambient, spot, fillLights } = createLights(scene);
+
+// Studio reflections, baked on first use.
+let studioMap = null;
+function getStudioMap(){ return studioMap || (studioMap = createStudioEnvironment(renderer)); }
+
+let cinematic = null; // HDR buffer + motion blur, created when first needed
+function applyLook(){
+  Object.keys(lookInputs).forEach(k => { lookInputs[k].box.checked = look[k]; });
+  renderer.toneMapping = look.hdr ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  fillLights.forEach(l => { l.visible = look.fill; });
+  const buffered = look.hdr || look.motionBlur;
+  if (buffered && !cinematic) cinematic = createCinematic(renderer, scene);
+  fresnelGain.value = buffered ? 0.25 : 1;
+}
 
 // Ground + shadow receiver
 const { ground, shadowReceiver, shadowCatcher, groundSize } = createBaseGround(scene, renderer);
@@ -491,6 +561,7 @@ let currentGroundStyle = 'Flat';
 let roomObj = null; // {mesh, dispose}
 let funnelObj = null; // {mesh, dispose}
 let graniteObj = null; // {mesh, dispose}
+let marbleObj = null; // {mesh, background, setReflection, dispose}
 // Saved states for reflection toggling
 let _savedMaxDistance = null;
 let _savedCameraFar = null;
@@ -511,7 +582,7 @@ const params = {
   roughness: 0.25,
   opacity: 1.0,
   ior: 1.45,
-  useTransmission: false,
+  ...SURFACE_DEFAULTS,
   useWireframe: true,
   showReflection: false,
   reflectorOpacity: 0.6,
@@ -521,7 +592,6 @@ const params = {
   spotIntensity: 1.5,
   spotPosition: { x: 5, y: 10, z: 5 },
   ambientIntensity: 1.0,
-  envMapIntensity: 1.0,
   autoRotate: false,
   rotationSpeed: 0.12,
   texture: 'none',
@@ -559,7 +629,7 @@ function setActive(id){
   // sync GUI params from record
   Object.assign(params, rec.params);
   try { if (typeof gui !== 'undefined') gui.updateDisplay(); } catch(e) {}
-  try { if (typeof refreshForShape === 'function') refreshForShape(params.objectType); } catch(e) {}
+  try { if (typeof refreshForShape === 'function') refreshForShape(params.objectType); refreshTextureRows(!!rec.texture); } catch(e) {}
   updateActiveHeader(rec);
   // mirror globals for compatibility
   knotMesh = rec.mesh || null;
@@ -612,7 +682,7 @@ function addObjectFromPreset(preset){
       roughness: 0.22,
       opacity: 1.0,
       ior: params.ior,
-      useTransmission: false,
+      ...surfaceParamsFrom(preset.params),
       fresnel: params.fresnel,
       materialColor: preset.params?.materialColor ?? matColor,
       wireframeColor: preset.params?.wireframeColor ?? wireColor,
@@ -650,7 +720,7 @@ function saveParamsToActive(){
   magnitude: params.magnitude,
     ...shapeParamsFrom(params),
     materialType: params.materialType, metalness: params.metalness, roughness: params.roughness,
-    opacity: params.opacity, ior: params.ior, useTransmission: params.useTransmission,
+    opacity: params.opacity, ior: params.ior, ...surfaceParamsFrom(params),
     fresnel: params.fresnel, materialColor: params.materialColor, wireframeColor: params.wireframeColor,
     useWireframe: params.useWireframe,
     posX: params.posX, posY: params.posY, posZ: params.posZ,
@@ -684,6 +754,7 @@ function refreshObjectsList(){
       // remove meshes from scene
       if (o.wireframe){ try { o.wireframe.geometry.dispose(); o.wireframe.material.dispose(); } catch(e){} if (o.wireframe.parent) o.wireframe.parent.remove(o.wireframe); }
       if (o.mesh){ try { o.mesh.geometry.dispose(); o.mesh.material.dispose(); } catch(e){} if (o.mesh.parent) o.mesh.parent.remove(o.mesh); }
+      if (o.texture) o.texture.dispose();
       objects = objects.filter(x => x.id !== o.id);
       if (activeId === o.id){ activeId = objects[0]?.id ?? null; setActive(activeId); }
       refreshObjectsList(); updateStats();
@@ -881,7 +952,7 @@ renderer.domElement.addEventListener('pointermove', handleUCSPointerMove);
 renderer.domElement.addEventListener('pointerdown', handleUCSPointerDown);
 
 // Setup GUI menu (objectType at the top)
-const { gui, viewFolder, sixFolder, refreshForShape, setMathFolderVisible } = setupGUI(
+const { gui, viewFolder, sixFolder, refreshForShape, setMathFolderVisible, refreshTextureRows } = setupGUI(
   params,
   rebuild,
   updateMaterial,
@@ -894,7 +965,12 @@ const { gui, viewFolder, sixFolder, refreshForShape, setMathFolderVisible } = se
   ambient,
   reflector,
   saveParamsToActive,
-  toggleUCSGizmo
+  toggleUCSGizmo,
+  {
+    pick: () => imageInput.click(),
+    remove: () => { const rec = getActiveRecord(); if (rec) setObjectTexture(rec, null); },
+    onMapping: () => updateTextureMapping()
+  }
 );
 
 // Do not show GUI on first launch; persist user's last choice
@@ -1214,14 +1290,11 @@ function relabelUI(lang){
     statsClose.title = getUILabel('close', lang);
     touchGizmoAPI.relabel(lang);
   } catch(e) {}
-  const objHandleEl = document.querySelector('.tc-obj-handle');
-  if (objHandleEl) objHandleEl.textContent = '⇕ ' + getUILabel('objectDrag', lang);
-  // Touch-gizmo Hide/Show toggle (built in setupTouchGizmo).
-  const tgToggle = document.querySelector('.tc-gizmo-toggle');
-  if (tgToggle){
-    const vis = tgToggle.dataset.visible !== '0';
-    tgToggle.textContent = getUILabel('gizmo', lang) + ' ' + getUILabel(vis ? 'hide' : 'show', lang);
-  }
+  const objTitleEl = document.querySelector('.tc-obj-title');
+  if (objTitleEl) objTitleEl.textContent = '⇕ ' + getUILabel('objectDrag', lang);
+  const objCloseEl = document.querySelector('.tc-obj-close');
+  if (objCloseEl) objCloseEl.title = getUILabel('close', lang);
+  Object.keys(lookInputs).forEach(k => { lookInputs[k].text.textContent = getGuiLabel(LOOK_LABELS[k], lang); });
   translateGuiRows(lang);
 }
 // Translate the Object panel's dat.GUI folder titles and descriptive controller
@@ -1243,33 +1316,83 @@ function translateGuiRows(lang){
 }
 if (onLanguageChange) onLanguageChange(relabelUI);
 
+// The fresnel edge is added to the encoded colour on screen but to linear light
+// in the HDR buffer, where the same amount would glow far too much.
+const fresnelGain = { value: 1 };
+
 function createMaterial(){
+  const rec = getActiveRecord();
+  const map = rec?.texture || null;
+  const glass = params.transmission || 0;
   const mat = new THREE.MeshPhysicalMaterial({
-  color: new THREE.Color(params.materialColor),
-    metalness: params.metalness,
+    // An image shows its own colours unless tinting is asked for.
+    color: new THREE.Color(map && !params.mapTint ? '#ffffff' : params.materialColor),
+    map,
+    metalness: params.metalness * (1 - glass), // metal doesn't let light through
     roughness: params.roughness,
     opacity: params.opacity,
     transparent: params.materialType === 'Transparent' || params.opacity < 1.0,
-    envMapIntensity: params.envMapIntensity,
+    envMapIntensity: params.reflection,
     ior: params.ior,
-    transmission: params.useTransmission ? 0.9 : 0.0,
+    transmission: glass,
+    thickness: params.thickness,
     side: THREE.DoubleSide
   });
+  mat.envMap = getStudioMap();
 
-  if (params.fresnel){
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.time = { value: 0 };
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <dithering_fragment>',
-        '#include <dithering_fragment>\n\n// Fresnel edge highlight\nfloat fresnel = pow(1.0 - max(dot(normalize(vViewPosition), normalize(vNormal)), 0.0), 2.5);\ngl_FragColor.rgb += vec3(0.2, 0.35, 0.6) * fresnel * 0.6;'
-      );
-    };
+  if (map){
+    if (!rec.mapping) rec.mapping = mappingUniforms();
+    updateMapping(rec.mapping, params, knotGeometry);
   }
-
+  const fresnel = !!params.fresnel;
+  mat.onBeforeCompile = (shader) => {
+    if (map) applyMapping(shader, rec.mapping);
+    if (fresnel){
+      shader.uniforms.fresnelGain = fresnelGain;
+      shader.fragmentShader = 'uniform float fresnelGain;\n' + shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        '#include <dithering_fragment>\n\n// Fresnel edge highlight\nfloat fresnel = pow(1.0 - max(dot(normalize(vViewPosition), normalize(vNormal)), 0.0), 2.5);\ngl_FragColor.rgb += vec3(0.2, 0.35, 0.6) * fresnel * 0.6 * fresnelGain;'
+      );
+    }
+  };
+  mat.customProgramCacheKey = () => `object-${fresnel}-${!!map}`;
   return mat;
 }
 
-
+// Object textures: a local JPG/PNG, kept on the object's record.
+const imageInput = document.createElement('input');
+imageInput.type = 'file';
+imageInput.accept = 'image/jpeg,image/png';
+imageInput.id = 'tc-image-input';
+imageInput.style.display = 'none';
+document.body.appendChild(imageInput);
+imageInput.addEventListener('change', async () => {
+  const file = imageInput.files[0], rec = getActiveRecord();
+  imageInput.value = ''; // the same file can be chosen again
+  if (!file || !rec) return;
+  try {
+    const tex = await loadImageTexture(file, renderer.capabilities.getMaxAnisotropy());
+    if (!objects.includes(rec)){ tex.dispose(); return; }
+    setObjectTexture(rec, tex);
+  } catch(e){
+    console.warn('Image could not be loaded', e);
+    alert(getUILabel('imageError', getCurrentLanguage()));
+  }
+});
+function setObjectTexture(rec, tex){
+  if (rec.texture) rec.texture.dispose();
+  rec.texture = tex;
+  if (rec.id !== activeId) setActive(rec.id);
+  if (tex){ params.useWireframe = false; toggleWireframe(false); } // the lines would cover the image
+  saveParamsToActive();
+  updateMaterial();
+  refreshTextureRows(!!tex);
+  try { gui.updateDisplay(); } catch(e) {}
+}
+function updateTextureMapping(){
+  const rec = getActiveRecord();
+  if (rec?.texture && rec.mapping) updateMapping(rec.mapping, params, knotGeometry);
+}
 
 function rebuild(){
   // Sadece aktif objenin mesh/wireframe'ini güncelle
@@ -1359,8 +1482,6 @@ function rebuild(){
     knotGeometry.computeBoundingSphere();
   }
   knotMaterial = createMaterial();
-  knotMaterial.envMap = currentEnvMap;
-  knotMaterial.needsUpdate = true;
 
   knotMesh = new THREE.Mesh(knotGeometry, knotMaterial);
   knotMesh.castShadow = true;
@@ -1447,15 +1568,13 @@ function applyTransform(){
   saveParamsToActive();
 }
 
-// Environment
-let currentEnvMap = null;
-
 function updateMaterial(){
   if (!knotMaterial) return;
+  knotMaterial.dispose();
   knotMaterial = createMaterial();
-  knotMaterial.envMap = currentEnvMap;
-  knotMaterial.needsUpdate = true;
   if (knotMesh) knotMesh.material = knotMaterial;
+  const rec = getActiveRecord();
+  if (rec) rec.material = knotMaterial;
   if (wireframeMesh && wireframeMesh.material) {
     wireframeMesh.material.color.set(params.wireframeColor);
     wireframeMesh.material.needsUpdate = true;
@@ -1474,27 +1593,68 @@ scene.add(grid);
 grid.visible = false;
 
 
+// Reflections always come from the current environment's own surface:
+//  - flat floors (Flat, Granite, Room, Clearwater): a planar mirror blended over the floor
+//  - curved floors (Funnel, Math): the ground material traces them itself
+//  - Sea: its water already reflects the scene, so nothing is added
+const PLANAR_GROUNDS = ['Flat', 'Granite', 'Room', 'Clearwater'];
+const GRANITE_POLISH = 0.22; // granite is always a little reflective
+const MARBLE_POLISH = 0.45;  // marble has its own, slightly blurred mirror
+let surfaceReflection = null;
+function getSurfaceReflection(){
+  return surfaceReflection || (surfaceReflection = createSurfaceReflection(renderer, scene));
+}
+
 function toggleReflection(v){
-  if (v){
-    if (!reflector){
-      const geometry = new THREE.PlaneGeometry(groundSize, groundSize);
-      reflector = new Reflector(geometry, {
-        // smaller clip bias reduces self-reflection artifacts
-        clipBias: 0.001,
-        // clamp render target sizes
-        textureWidth: Math.min(1024, Math.max(512, Math.floor(window.innerWidth * window.devicePixelRatio))),
-        textureHeight: Math.min(1024, Math.max(512, Math.floor(window.innerHeight * window.devicePixelRatio))),
-        color: 0x777777,
-        recursion: 0
-      });
-      reflector.rotation.x = -Math.PI / 2;
-      reflector.position.y = ground.position.y + 0.001;
-      // make reflector slightly transparent so the underlying checkerboard remains visible
-      reflector.material.transparent = params.reflectorOpacity < 1.0;
-      reflector.material.opacity = params.reflectorOpacity;
-      scene.add(reflector);
+  params.showReflection = !!v;
+  applyReflection();
+}
+
+// The stock Reflector shader is always opaque and would hide the floor; this
+// one honours the opacity and stays clear where nothing is reflected over water.
+function makeReflector(){
+  const base = Reflector.ReflectorShader;
+  const r = new Reflector(new THREE.PlaneGeometry(groundSize, groundSize), {
+    // smaller clip bias reduces self-reflection artifacts
+    clipBias: 0.001,
+    // clamp render target sizes
+    textureWidth: Math.min(1024, Math.max(512, Math.floor(window.innerWidth * window.devicePixelRatio))),
+    textureHeight: Math.min(1024, Math.max(512, Math.floor(window.innerHeight * window.devicePixelRatio))),
+    color: 0x777777,
+    shader: {
+      ...base,
+      uniforms: { ...base.uniforms, opacity: { value: 1 } },
+      fragmentShader: base.fragmentShader
+        .replace('uniform vec3 color;', 'uniform vec3 color;\nuniform float opacity;')
+        .replace('blendOverlay( base.rgb, color ), 1.0 )', 'blendOverlay( base.rgb, color ), base.a * opacity )')
     }
-    // while reflection is active, limit far distance and orbit range to avoid far-haze in the reflection
+  });
+  r.rotation.x = -Math.PI / 2;
+  r.material.transparent = true;
+  r.material.depthWrite = false;
+  scene.add(r);
+  return r;
+}
+
+function applyReflection(){
+  const style = currentGroundStyle;
+  const on = !!params.showReflection;
+  const planar = PLANAR_GROUNDS.includes(style) && (on || style === 'Granite');
+  const curved = on && (style === 'Funnel' || style === 'Math');
+  const opacity = params.reflectorOpacity ?? 0.6;
+
+  if (planar){
+    if (!reflector) reflector = makeReflector();
+    reflector.material.uniforms.opacity.value = on ? opacity : GRANITE_POLISH;
+    reflector.position.y = ground.position.y + 0.02; // clear of the floor: no z-fighting
+    reflector.scale.setScalar(style === 'Room' ? 50 / groundSize : 1); // stay inside the walls
+  }
+  if (reflector) reflector.visible = planar;
+  if (marbleObj) marbleObj.setReflection(on ? opacity : MARBLE_POLISH);
+  if (curved || surfaceReflection) getSurfaceReflection().setOpacity(curved ? opacity : 0);
+
+  // while reflection is active, limit far distance and orbit range to avoid far-haze in the reflection
+  if (planar || curved || marbleObj){
     if (_savedCameraFar === null) _savedCameraFar = camera.far;
     camera.far = Math.min(camera.far, 300);
     camera.updateProjectionMatrix();
@@ -1502,15 +1662,9 @@ function toggleReflection(v){
       if (_savedMaxDistance === null) _savedMaxDistance = controls.maxDistance ?? null;
       controls.maxDistance = Math.min(50, _savedMaxDistance || 50);
     }
-    // keep ground visible and just show the reflector over it
-    ground.visible = true;
-    if (reflector) reflector.visible = true;
   } else {
-    if (reflector) reflector.visible = false;
-    // restore camera/controls distances
     if (_savedCameraFar !== null){ camera.far = _savedCameraFar; camera.updateProjectionMatrix(); _savedCameraFar = null; }
     if (controls && _savedMaxDistance !== null){ controls.maxDistance = _savedMaxDistance; _savedMaxDistance = null; }
-    ground.visible = true;
   }
 }
 
@@ -1535,8 +1689,17 @@ function setGroundStyle(style){
   if (roomObj){ scene.remove(roomObj.mesh); roomObj.dispose?.(); roomObj = null; }
   if (funnelObj){ scene.remove(funnelObj.mesh); funnelObj.dispose?.(); funnelObj = null; }
   if (graniteObj){ scene.remove(graniteObj.mesh); graniteObj.dispose?.(); graniteObj = null; }
+  if (marbleObj){ scene.remove(marbleObj.mesh); marbleObj.dispose(); marbleObj = null; }
   if (style !== 'Clearwater') exitClearwater();
-  if (reflector) { reflector.visible = false; }
+  // Mermer turns the realistic look on; leaving it brings the previous one back.
+  if (style === 'Mermer' && !lookBeforeMarble){
+    lookBeforeMarble = { ...look };
+    Object.assign(look, { hdr: true, fill: true, motionBlur: true });
+  } else if (style !== 'Mermer' && lookBeforeMarble){
+    Object.assign(look, lookBeforeMarble);
+    lookBeforeMarble = null;
+  }
+  applyLook();
   ground.visible = false;
   // Shadow-catcher off by default; enabled only for surfaces that can't
   // receive shadows on their own material (the sea shader).
@@ -1564,22 +1727,9 @@ function setGroundStyle(style){
     graniteObj = makeGranite(ground.position.y, renderer);
     scene.add(graniteObj.mesh);
     graniteObj.mesh.receiveShadow = true;
-    // Polished granite: a subtle reflection blended over the stone.
-    params.reflectorOpacity = 0.22;
-    toggleReflection(true);
-    // toggleReflection re-shows the checker ground (needed for the Flat reflection
-    // mode); for granite the stone IS the floor, so hide the checker again and
-    // lift the reflector clear of the granite to avoid z-fighting/flicker.
-    ground.visible = false;
-    if (reflector){
-      reflector.position.y = ground.position.y + 0.02;
-      // toggleReflection only sets opacity when it first creates the reflector,
-      // so apply it here too (otherwise a later visit keeps the old value).
-      reflector.material.transparent = true;
-      reflector.material.opacity = params.reflectorOpacity;
-    }
   } else if (style === 'Math'){
     mathObj = makeMath(ground.position.y);
+    getSurfaceReflection().attach(mathObj.mesh.material);
     scene.add(mathObj.mesh);
     if (mathObj.wireframe) scene.add(mathObj.wireframe);
     // Sadece matematiksel yüzey gölge alacak, planar shadowReceiver gizlenir
@@ -1595,16 +1745,28 @@ function setGroundStyle(style){
     ground.visible = false;
   } else if (style === 'Funnel'){
     funnelObj = makeFunnel(ground.position.y);
+    getSurfaceReflection().attach(funnelObj.mesh.material);
     scene.add(funnelObj.mesh);
     // Shadow should fall onto the funnel surface, not the flat plane
     ground.visible = false;
     if (shadowReceiver) shadowReceiver.visible = false;
+  } else if (style === 'Mermer'){
+    marbleObj = makeMarble(ground.position.y);
+    scene.add(marbleObj.mesh);
+    scene.background = marbleObj.background;
+    // The floor is a mirror with its own shader; shadows land on the catcher.
+    if (shadowCatcher){
+      shadowCatcher.position.y = ground.position.y + 0.02;
+      shadowCatcher.visible = true;
+    }
   } else if (style === 'Clearwater'){
     // Full-screen real-time water rendered behind the transparent 3D canvas.
     ground.visible = false;
     if (shadowReceiver) shadowReceiver.visible = false;
     enterClearwater();
   }
+
+  applyReflection();
 
   // If physics is running, refresh the terrain collider for the new surface so
   // objects collide with the mathematical surface (and revert to flat otherwise),
@@ -1628,6 +1790,7 @@ function createMathSurface(){
     mathObj.dispose();
   }
   mathObj = makeMath(ground.position.y);
+  getSurfaceReflection().attach(mathObj.mesh.material);
   scene.add(mathObj.mesh);
   scene.add(mathObj.wireframe);
 }
@@ -1638,6 +1801,7 @@ function onWindowResize(){
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (cinematic) cinematic.resize();
   kreaTv.resize(window.innerWidth, window.innerHeight);
   if (seaObj && seaObj.resize){
     seaObj.resize(window.innerWidth, window.innerHeight);
@@ -1748,8 +1912,8 @@ function animate(){
     const len = Math.hypot(dx, dy, dz) || 1;
     dx /= len; dy /= len; dz /= len;
     clearwater.setCamera({
-      px: P.x, pz: P.z,
-      h: P.y - ground.position.y,
+      px: P.x / CLEARWATER_SCALE, pz: P.z / CLEARWATER_SCALE,
+      h: (P.y - ground.position.y) / CLEARWATER_SCALE,
       yaw: Math.atan2(dx, -dz),
       pitch: Math.asin(Math.max(-1, Math.min(1, dy))),
       vfov: THREE.MathUtils.degToRad(camera.fov)
@@ -1761,7 +1925,7 @@ function animate(){
         const m = l.mesh; if (!m) continue;
         const prevY = m.userData.__cwPrevY;
         if (prevY !== undefined && prevY > surfaceY && m.position.y <= surfaceY){
-          clearwater.dropAt(m.position.x, m.position.z, 0.04, 0.18);
+          clearwater.dropAt(m.position.x / CLEARWATER_SCALE, m.position.z / CLEARWATER_SCALE, 0.04, 0.18);
         }
         m.userData.__cwPrevY = m.position.y;
       }
@@ -1775,13 +1939,11 @@ function animate(){
     seaObj.setTime(now);
   }
 
-  // keep reflector aligned with active flat ground
-  if (reflector && currentGroundStyle === 'Flat'){
-    reflector.position.copy(ground.position);
-    reflector.rotation.copy(ground.rotation);
-  }
+  // capture the objects for the curved grounds' reflections (no-op when off)
+  if (surfaceReflection) surfaceReflection.update(objects.map(o => o.mesh).filter(Boolean));
 
-  renderer.render(scene, camera);
+  if (look.hdr || look.motionBlur) cinematic.render(camera, objects.map(o => o.mesh).filter(Boolean), look.motionBlur);
+  else renderer.render(scene, camera);
   kreaTv.render();
 
   // Render UCS corner gizmo
@@ -1991,17 +2153,6 @@ window.mountReactNav = async function(){
     return () => {};
   }
 }
-
-// close panels when clicking outside
-window.addEventListener('pointerdown', (e) => {
-  // if click is inside any panel or navbar, ignore
-  const inNav = navBar.contains(e.target);
-  let inPanel = false;
-  Object.values(panels).forEach(p => { if (p.contains(e.target)) inPanel = true; });
-  if (!inNav && !inPanel){
-    Object.keys(panels).forEach(k => panels[k].style.display = 'none');
-  }
-});
 
 // --- Touch 6-axis Transform Gizmo (Mobile/Tablet) ---
 // Initialized from external module

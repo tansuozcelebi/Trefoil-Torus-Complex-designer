@@ -212,7 +212,7 @@ export function makeFloating(el, opts){
   window.addEventListener('resize', clampIntoView);
 
   const api = {
-    el, show, hide,
+    el, show, hide, clampIntoView,
     toggle: () => (hidden ? show(true) : hide(true)),
     isHidden: () => hidden,
     setLabel: (txt) => { chipLabel.textContent = txt; chip.title = txt; }

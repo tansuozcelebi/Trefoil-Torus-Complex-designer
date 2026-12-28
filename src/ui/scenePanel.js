@@ -1,3 +1,4 @@
+import { SURFACE_DEFAULTS } from '../objects/surfaceTexture.js';
 import * as THREE from 'three';
 import { buildShapeGeometry, SHAPE_PARAM_DEFAULTS, SHAPE_PARAM_KEYS } from '../objects/shapes.js';
 
@@ -217,6 +218,7 @@ export function setupScenePanel(scenePanel, params, gui, rebuild, toggleReflecti
     };
     if (rec.params.magnitude !== undefined) newPreset.params.magnitude = rec.params.magnitude;
     // keep joint weighting, surface quality and custom formulas with the preset
+    Object.keys(SURFACE_DEFAULTS).forEach(k => { if (rec.params[k] !== undefined) newPreset.params[k] = rec.params[k]; });
     SHAPE_PARAM_KEYS.forEach(k => { if (rec.params[k] !== undefined) newPreset.params[k] = rec.params[k]; });
     const arr = loadUserPresets(); arr.push(newPreset); saveUserPresets(arr);
     await buildScenePresets();

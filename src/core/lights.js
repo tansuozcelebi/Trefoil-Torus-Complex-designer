@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 
 export function createLights(scene){
+  // Fill light (off by default): soft sky/floor light plus a cool side light, so
+  // the shadow side of objects keeps its detail.
+  const hemi = new THREE.HemisphereLight(0xfffaf0, 0x7d879c, 0.9);
+  const side = new THREE.DirectionalLight(0xe4ebff, 0.8);
+  side.position.set(-9, 5, 6);
+  const fillLights = [hemi, side];
+  fillLights.forEach(l => { l.visible = false; scene.add(l); });
+
   const ambient = new THREE.AmbientLight(0xffffff, 1.0);
   scene.add(ambient);
 
@@ -36,5 +44,5 @@ export function createLights(scene){
   scene.add(dir);
   scene.add(dir.target); // target stays at origin
 
-  return { ambient, spot, dir };
+  return { ambient, spot, dir, fillLights };
 }

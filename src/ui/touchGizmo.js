@@ -144,28 +144,24 @@ export function setupTouchGizmo(params, saveParamsToActive, applyTransform, gui,
     });
 
     let modeButtonsWrap = null;
-    const toggle = document.createElement('button');
+    // Hide/show toggle: lives in the header, next to the close button.
+    toggle = document.createElement('button');
+    toggle.type = 'button';
     toggle.className = 'tc-gizmo-toggle';
-    const toggleLabel = () => {
-      const lang = getCurrentLanguage();
-      return getUILabel('gizmo', lang) + ' ' + getUILabel(gizmoVisible ? 'hide' : 'show', lang);
-    };
-    toggle.dataset.visible = gizmoVisible ? '1' : '0';
-    toggle.textContent = toggleLabel();
-    toggle.style.marginTop = '6px';
-    toggle.style.padding = '8px 10px';
-    toggle.style.border = 'none';
-    toggle.style.background = '#444';
-    toggle.style.color = '#fff';
-    toggle.style.borderRadius = '6px';
-    toggle.style.cursor = 'pointer';
-    toggle.addEventListener('click', ()=>{
+    toggle.style.cssText = 'margin-left:auto; margin-right:4px; padding:3px 9px; border:1px solid rgba(159,214,255,0.3); border-radius:999px; background:rgba(159,214,255,0.12); color:#cfeaff; font:600 11px var(--tc-font, system-ui); line-height:1.3; cursor:pointer; white-space:nowrap; touch-action:manipulation;';
+    // Don't let a press on the button start dragging the panel.
+    toggle.addEventListener('pointerdown', (e) => e.stopPropagation());
+    toggle.addEventListener('click', () => {
       gizmoVisible = !gizmoVisible;
       panel.style.display = gizmoVisible ? 'grid' : 'none';
       if (modeButtonsWrap) modeButtonsWrap.style.display = gizmoVisible ? 'block' : 'none';
-      toggle.dataset.visible = gizmoVisible ? '1' : '0';
-      toggle.textContent = toggleLabel();
+      dragBar.style.borderRadius = gizmoVisible ? '10px 10px 0 0' : '10px';
+      labelToggle(getCurrentLanguage());
+      // Expanding near the bottom edge must not push the buttons off screen.
+      if (floating) floating.clampIntoView();
     });
+    labelToggle(getCurrentLanguage());
+    dragBar.insertBefore(toggle, closeBtn);
 
     gizmoRoot.appendChild(dragBar);
     // Gizmo mode buttons (Gizmo/Taşı/Döndür) supplied by the app.
@@ -176,7 +172,6 @@ export function setupTouchGizmo(params, saveParamsToActive, applyTransform, gui,
       gizmoRoot.appendChild(modeButtonsWrap);
     }
     gizmoRoot.appendChild(panel);
-    gizmoRoot.appendChild(toggle);
     document.body.appendChild(gizmoRoot);
 
     floating = makeFloating(gizmoRoot, {
@@ -191,10 +186,18 @@ export function setupTouchGizmo(params, saveParamsToActive, applyTransform, gui,
     closeButton = closeBtn;
   }
 
-  let floating = null, closeButton = null;
+  let floating = null, closeButton = null, toggle = null;
+  function labelToggle(lang){
+    toggle.textContent = getUILabel(gizmoVisible ? 'hide' : 'show', lang);
+    toggle.title = getUILabel('gizmo', lang) + ' ' + toggle.textContent;
+    toggle.setAttribute('aria-expanded', String(gizmoVisible));
+  }
   buildTouchGizmo();
   return {
     floating,
-    relabel(lang){ if (closeButton) closeButton.title = getUILabel('close', lang); }
+    relabel(lang){
+      if (closeButton) closeButton.title = getUILabel('close', lang);
+      if (toggle) labelToggle(lang);
+    }
   };
 }
