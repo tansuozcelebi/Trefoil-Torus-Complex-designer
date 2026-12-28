@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 # [Unreleased]
 ### Added
+- Object panel: every shape now shows all the values in its formula. New rows include cylinder and cone height, helicoid/shell/Dini turns, Möbius twist, ripple frequency and damping, gyroid thickness, spring taper, Lissajous phases, saddle curvature, superellipsoid exponents and KREATV width, height, depth, stand and frame.
+- All shapes except KREATV can be scaled along X, Y and Z; parametric surfaces can be drawn partially (start/end of u and v).
+- Custom shapes: formulas and u/v ranges can be edited in the Object panel; a formula with a mistake turns red and shows the reason.
+- BaskınFoil: wireframe, minimum width and number of lobes.
+
+### Changed
+- `a`, `b`, `p`, `q` are labelled with what they mean for the selected shape, e.g. *Radius (a)*, in all 20 languages. Joint and Surface rows are open by default.
+
+# [1.2.4] (PR #52)
+### Added
 - **Mermer** environment: dark polished marble slabs with veins, spotlight pools and a slightly blurred reflection, modelled on the 3dp.krea.tr showroom floor. It switches on HDR, fill light and motion blur; leaving it restores the previous look.
 - Environment panel: **HDR (Realistic)** (floating-point rendering with ACES tone mapping), **Fill Light** and **Motion Blur** (per pixel, for camera and object movement) can be used in every environment.
 - Object panel, per object: **Reflection** strength, **Refraction** with refractive index and thickness, and **Texture (UV Mapping)**: cover the object with a JPG or PNG from the device, with UV, box, sphere, cylinder or planar mapping, repeat, offset, rotation and tint. Works on shapes without UV coordinates too. Images stay in the browser and are not saved with presets.

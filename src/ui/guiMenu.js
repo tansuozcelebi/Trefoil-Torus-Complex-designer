@@ -1,7 +1,8 @@
 // guiMenu.js
 // Contains the GUI menu setup for the app
 import { GUI } from 'dat.gui';
-import { OBJECT_TYPES, getShapeParams } from '../objects/shapes.js';
+import { OBJECT_TYPES, SHAPE_ROWS, getShapeParams, getShapeLabels, getShapeKind } from '../objects/shapes.js';
+import { getGuiLabel, getCurrentLanguage } from './help.js';
 import { UV_MODES } from '../objects/surfaceTexture.js';
 
 export function setupGUI(params, rebuild, updateMaterial, toggleReflection, toggleWireframe, applyTransform, knotMaterial, wireframeMesh, spot, ambient, reflector, saveParams, toggleUCSGizmo, texture = {}) {
@@ -15,6 +16,13 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   // Geometry folder
   const geomFolder = gui.addFolder('Geometry');
   const onGeom = () => { saveParams && saveParams(); rebuild(); };
+  // Row text = translated label + a fixed suffix such as "(a)" or "X".
+  const setRowLabel = (ctl, label, suffix = '') => {
+    const el = ctl.__li.querySelector('.property-name');
+    el.dataset.enLabel = label; el.dataset.suffix = suffix;
+    el.textContent = getGuiLabel(label, getCurrentLanguage()) + suffix;
+    el.title = el.textContent;
+  };
   geomFolder.add(params, 'objectType', OBJECT_TYPES).name('Object Type').onChange(onGeom);
   shapeCtl.a = geomFolder.add(params, 'a', 0.1, 5.0, 0.01).onChange(onGeom);
   shapeCtl.b = geomFolder.add(params, 'b', 0.0, 2.0, 0.01).onChange(onGeom);
@@ -26,6 +34,36 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   // New magnitude for BaskınFoil / variable width ribbon amplitude
   if (params.magnitude === undefined) params.magnitude = 1.0;
   shapeCtl.magnitude = geomFolder.add(params, 'magnitude', 0.0, 5.0, 0.01).name('Magnitude').onChange(onGeom);
+  setRowLabel(shapeCtl.tubeRadius, 'Tube Radius');
+  setRowLabel(shapeCtl.uSegments, 'Length Segments');
+  setRowLabel(shapeCtl.vSegments, 'Radial Segments');
+
+  // Formulas of the custom shapes; applied with Enter or when leaving the field.
+  const formulaCtls = [];
+  [['customX', 'x(u, v)'], ['customY', 'y(u, v)'], ['customZ', 'z(u, v)'], ['customF', 'F(x, y, z)'], ['customExplicit', 'z(x, y)']].forEach(([key, label]) => {
+    shapeCtl[key] = geomFolder.add(params, key).onFinishChange(onGeom);
+    setRowLabel(shapeCtl[key], label);
+    formulaCtls.push(shapeCtl[key]);
+  });
+  [['uMin', 'u min'], ['uMax', 'u max'], ['vMin', 'v min'], ['vMax', 'v max']].forEach(([key, label]) => {
+    shapeCtl[key] = geomFolder.add(params, key, -12.5664, 12.5664, 0.0001).onChange(onGeom);
+    setRowLabel(shapeCtl[key], label);
+  });
+  window.addEventListener('tc-shape-built', (e) => formulaCtls.forEach(c => {
+    const input = c.__li.querySelector('input'), error = (e.detail && e.detail.error) || '';
+    input.style.color = error ? '#ff8f8f' : '';
+    input.title = error;
+  }));
+
+  // The shape's own values (heights, turns, frequencies, …), its range and scale.
+  // Implicit surfaces are slow to rebuild: apply those when the slider is released.
+  const isImplicit = () => getShapeKind(params.objectType).endsWith('implicit');
+  SHAPE_ROWS.forEach(({ key, label, suffix, min, max, step }) => {
+    shapeCtl[key] = geomFolder.add(params, key, min, max, step)
+      .onChange(() => { if (!isImplicit()) onGeom(); })
+      .onFinishChange(() => { if (isImplicit()) onGeom(); });
+    setRowLabel(shapeCtl[key], label, suffix);
+  });
   geomFolder.open();
 
   // Joint weighting (knots/curves): bulges (+) or pinches (−) the tube at evenly
@@ -36,6 +74,7 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   jointFolder.add(params, 'jointCount', 1, 24, 1).name('Joint Count').onChange(onShape);
   jointFolder.add(params, 'jointSharpness', 0.5, 12, 0.1).name('Joint Sharpness').onChange(onShape);
   jointFolder.add(params, 'jointOffset', 0, 1, 0.01).name('Joint Offset').onChange(onShape);
+  jointFolder.open();
 
   // Surfaces (parametric / explicit / implicit / custom): mesh quality. These
   // rebuilds are heavier, so they apply when the slider is released.
@@ -43,6 +82,7 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   shapeCtl.surfSegments = surfFolder.add(params, 'surfSegments', 16, 220, 1).name('Surface Detail').onFinishChange(onShape);
   shapeCtl.resolution = surfFolder.add(params, 'resolution', 16, 120, 1).name('Implicit Resolution').onFinishChange(onShape);
   shapeCtl.bound = surfFolder.add(params, 'bound', 0.5, 8, 0.1).name('Domain Size').onFinishChange(onShape);
+  surfFolder.open();
 
   // Material folder
   const matFolder = gui.addFolder('Material');
@@ -141,6 +181,8 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
       const key = (k === 'wireframeColor' || k === 'useWireframe') ? 'wireframe' : k;
       show(shapeCtl[k], used.has(key));
     });
+    const labels = getShapeLabels(type || params.objectType);
+    ['a', 'b', 'p', 'q'].forEach(k => labels[k] ? setRowLabel(shapeCtl[k], labels[k], ` (${k})`) : setRowLabel(shapeCtl[k], k));
     showFolder(jointFolder, used.has('joints'));
     showFolder(surfFolder, ['surfSegments', 'resolution', 'bound'].some(k => used.has(k)));
     refreshMaterialRows();

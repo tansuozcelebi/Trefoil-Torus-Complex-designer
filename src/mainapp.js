@@ -609,6 +609,13 @@ function shapeParamsFrom(src){
   return out;
 }
 
+// Presets saved before the superellipsoid had its own exponents used q / 3.
+function withLegacyShapeParams({ type, params: P }){
+  if (type !== 'Superellipsoid' || !P || P.superE1 !== undefined || !P.q) return P;
+  const e = Math.max(0.1, P.q / 3);
+  return { ...P, superE1: e, superE2: e };
+}
+
 // Multi-object: in-memory list and helpers
 let objects = []; // { id, name, desc, type, params, mesh, wireframe, geometry, material }
 let activeId = null;
@@ -675,7 +682,7 @@ function addObjectFromPreset(preset){
       uSegments: preset.params?.uSegments ?? params.uSegments,
       vSegments: preset.params?.vSegments ?? params.vSegments,
       magnitude: preset.params?.magnitude ?? params.magnitude,
-      ...shapeParamsFrom(preset.params),
+      ...shapeParamsFrom(withLegacyShapeParams(preset)),
       // randomized metallic material defaults
       materialType: 'Metallic',
       metalness: 0.9,
@@ -1173,9 +1180,9 @@ function colliderSpecFor(o){
       cx += pos.getX(idx); cy += pos.getY(idx); cz += pos.getZ(idx);
     }
     cx /= ringSize; cy /= ringSize; cz /= ringSize;
-    // joint-weighted tubes vary in thickness: use this ring's measured radius
+    // joint-weighted or stretched tubes vary in thickness: use this ring's measured radius
     let rr = r;
-    if (!isFoil && (o.params && o.params.jointWeight)){
+    if (!isFoil && o.params && (o.params.jointWeight || [o.params.scaleX, o.params.scaleY, o.params.scaleZ].some(k => k !== 1))){
       const i0 = ri * ringSize;
       rr = Math.max(0.12, Math.hypot(pos.getX(i0) - cx, pos.getY(i0) - cy, pos.getZ(i0) - cz));
     }
@@ -1310,7 +1317,7 @@ function translateGuiRows(lang){
     });
     root.querySelectorAll('.property-name').forEach(el => {
       if (el.dataset.enLabel === undefined) el.dataset.enLabel = el.textContent.trim();
-      el.textContent = getGuiLabel(el.dataset.enLabel, lang);
+      el.textContent = getGuiLabel(el.dataset.enLabel, lang) + (el.dataset.suffix || '');
     });
   } catch(e) {}
 }
@@ -1418,64 +1425,19 @@ function rebuild(){
   }
 
   // choose geometry implementation based on user selection
-  let isFoil = false;
-  let shapeKind = 'ribbon';
-  if (params.objectType === 'BaskınFoil') {
-    isFoil = true;
-    // Create variable-width ribbon along torus-like curve
-    const segs = uSeg;
-    const halfWBase = 0.2 * (params.magnitude ?? 1.0);
-    const positions = new Float32Array(segs * 2 * 3);
-    const indices = [];
-    function curvePos(t){
-      const a = params.a, b = params.b, p = params.p, q = params.q;
-      const x = (a + b * Math.cos(q * t)) * Math.cos(p * t);
-      const y = (a + b * Math.cos(q * t)) * Math.sin(p * t);
-      const z = b * Math.sin(q * t);
-      return new THREE.Vector3(x, z, y); // y<->z değişikliği görsel oryantasyon için
-    }
-    const pts = []; const tangents = [];
-    for(let i=0;i<segs;i++){ const t = (i/segs)*Math.PI*2; pts.push(curvePos(t)); }
-    for(let i=0;i<segs;i++){ const p0 = pts[i]; const p1 = pts[(i+1)%segs]; tangents.push(new THREE.Vector3().subVectors(p1,p0).normalize()); }
-    for(let i=0;i<segs;i++){
-      const t = (i/segs);
-      // width modulation sin tabanlı - magnitude etkisi
-      const widthMod = (Math.sin(t*Math.PI*2*params.q) * 0.5 + 0.5); // 0..1
-      const halfW = halfWBase * (0.25 + 0.75*widthMod);
-      const pnt = pts[i];
-      const tan = tangents[i];
-      let up = new THREE.Vector3(0,1,0);
-      // up eğer tan'a çok paralel ise farklı eksen seç
-      if (Math.abs(tan.dot(up)) > 0.95) up = new THREE.Vector3(1,0,0);
-      let side = new THREE.Vector3().crossVectors(up, tan).normalize();
-      if (side.lengthSq() < 1e-5) side = new THREE.Vector3(1,0,0);
-      const left = new THREE.Vector3().addVectors(pnt, side.clone().multiplyScalar(-halfW));
-      const right = new THREE.Vector3().addVectors(pnt, side.clone().multiplyScalar(halfW));
-      positions.set([left.x,left.y,left.z], i*6 + 0);
-      positions.set([right.x,right.y,right.z], i*6 + 3);
-      const i2 = (i+1)%segs;
-      indices.push(i*2, i*2+1, i2*2);
-      indices.push(i*2+1, i2*2+1, i2*2);
-    }
-    knotGeometry = new THREE.BufferGeometry();
-    knotGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    knotGeometry.setIndex(indices);
-    knotGeometry.computeVertexNormals();
-  } else {
-    // Knots/curves (tube with optional joint weighting) and all surfaces
-    // (parametric / explicit / implicit / custom formulas) come from the shape
-    // library. Lower quality on mobile, like the tube LOD above.
-    const built = buildShapeGeometry(params, {
-      uSegments: uSeg,
-      surfSegments: isMobile ? Math.min(params.surfSegments, 64) : params.surfSegments,
-      resolution: isMobile ? Math.min(params.resolution, 40) : params.resolution
-    });
-    knotGeometry = built.geometry;
-    shapeKind = built.kind;
-    lastShapeError = built.error || null;
-    if (lastShapeError) console.warn('[shape]', lastShapeError);
-    try { window.dispatchEvent(new CustomEvent('tc-shape-built', { detail: { type: params.objectType, error: lastShapeError } })); } catch(e) {}
-  }
+  // Knots/curves (tube with optional joint weighting), the ribbon and all surfaces
+  // (parametric / explicit / implicit / custom formulas) come from the shape
+  // library. Lower quality on mobile, like the tube LOD above.
+  const built = buildShapeGeometry(params, {
+    uSegments: uSeg,
+    surfSegments: isMobile ? Math.min(params.surfSegments, 64) : params.surfSegments,
+    resolution: isMobile ? Math.min(params.resolution, 40) : params.resolution
+  });
+  knotGeometry = built.geometry;
+  const shapeKind = built.kind;
+  lastShapeError = built.error || null;
+  if (lastShapeError) console.warn('[shape]', lastShapeError);
+  try { window.dispatchEvent(new CustomEvent('tc-shape-built', { detail: { type: params.objectType, error: lastShapeError } })); } catch(e) {}
   // center geometry so the object is centered at origin
   if (knotGeometry && typeof knotGeometry.center === 'function'){
     knotGeometry.center();
@@ -1522,17 +1484,13 @@ function rebuild(){
   }
 
   // wireframe overlay as child of knotMesh so centers/d transforms match exactly
-  if (!isFoil) { // foil için wireframe çok karmaşık görünebilir, isteğe bağlı ileride eklenir
-    // Box models (KREATV) read better with just their outline edges.
-    const geo2 = shapeKind === 'tv' ? new THREE.EdgesGeometry(knotGeometry, 20) : new THREE.WireframeGeometry(knotGeometry);
-    const mat2 = new THREE.LineBasicMaterial({ color: new THREE.Color(params.wireframeColor), transparent: true, opacity: 0.6 });
-    wireframeMesh = new THREE.LineSegments(geo2, mat2);
-    wireframeMesh.renderOrder = 1;
-    knotMesh.add(wireframeMesh);
-    wireframeMesh.visible = params.useWireframe;
-  } else {
-    wireframeMesh = null;
-  }
+  // Box models (KREATV) read better with just their outline edges.
+  const geo2 = shapeKind === 'tv' ? new THREE.EdgesGeometry(knotGeometry, 20) : new THREE.WireframeGeometry(knotGeometry);
+  const mat2 = new THREE.LineBasicMaterial({ color: new THREE.Color(params.wireframeColor), transparent: true, opacity: 0.6 });
+  wireframeMesh = new THREE.LineSegments(geo2, mat2);
+  wireframeMesh.renderOrder = 1;
+  knotMesh.add(wireframeMesh);
+  wireframeMesh.visible = params.useWireframe;
 
   toggleWireframe(params.useWireframe);
   // Object panel shows only the rows this shape uses.

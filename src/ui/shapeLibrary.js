@@ -11,7 +11,6 @@ const SHAPE_DEFAULTS = {
   Lissajous: { a: 1.6, tubeRadius: 0.18 },
   Spring: { a: 1.6, b: 0.7, q: 5, tubeRadius: 0.2 },
   'Torus Ring': { tubeRadius: 0.35, jointWeight: 0.7, jointCount: 12, jointSharpness: 3 },
-  Superellipsoid: { q: 1.2 },
   'Twisted Torus': { p: 3 },
   KREATV: { materialColor: '#2b2f37', wireframeColor: '#6b7484' }
 };
