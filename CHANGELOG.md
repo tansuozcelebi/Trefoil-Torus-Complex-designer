@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 # [Unreleased]
 ### Added
+- **Mermer** environment: dark polished marble slabs with veins, spotlight pools and a slightly blurred reflection, modelled on the 3dp.krea.tr showroom floor. It switches on HDR, fill light and motion blur; leaving it restores the previous look.
+- Environment panel: **HDR (Realistic)** (floating-point rendering with ACES tone mapping), **Fill Light** and **Motion Blur** (per pixel, for camera and object movement) can be used in every environment.
+- Object panel, per object: **Reflection** strength, **Refraction** with refractive index and thickness, and **Texture (UV Mapping)**: cover the object with a JPG or PNG from the device, with UV, box, sphere, cylinder or planar mapping, repeat, offset, rotation and tint. Works on shapes without UV coordinates too. Images stay in the browser and are not saved with presets.
 - Statistics panel: an **Environment** row with the current ground's vertices and faces, whether it reflects, and for Clearwater its scale and render resolution.
 
 ### Fixed
@@ -12,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - Clearwater frame rate: the water is shown at 3× scale with a ninth of the surface triangles, a lower render resolution, and sun glare refreshed every third frame.
 
 ### Changed
+- Objects reflect a studio light setup in every environment, so metals look like metal; set *Reflection* to 0 for the old look. The `useTransmission` and `envMapIntensity` rows are replaced by *Refraction* and *Reflection*.
 - Gizmo panel: the Hide/Show button moved from the bottom of the panel into its header, next to ✕. Hidden, only the header remains.
 - Object panel stays open when clicking elsewhere (scene, gizmo, statistics). It closes with the new ✕ in its header, **Esc**, or by opening another tab; the header stays visible while the panel is scrolled.
 

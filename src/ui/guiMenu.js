@@ -2,8 +2,9 @@
 // Contains the GUI menu setup for the app
 import { GUI } from 'dat.gui';
 import { OBJECT_TYPES, getShapeParams } from '../objects/shapes.js';
+import { UV_MODES } from '../objects/surfaceTexture.js';
 
-export function setupGUI(params, rebuild, updateMaterial, toggleReflection, toggleWireframe, applyTransform, knotMaterial, wireframeMesh, spot, ambient, reflector, saveParams, toggleUCSGizmo) {
+export function setupGUI(params, rebuild, updateMaterial, toggleReflection, toggleWireframe, applyTransform, knotMaterial, wireframeMesh, spot, ambient, reflector, saveParams, toggleUCSGizmo, texture = {}) {
   // autoPlace:false: don't let dat.GUI mount itself at the top-right of the page.
   // The app appends gui.domElement into the Object panel (see showControlsGUI).
   const gui = new GUI({ width: 320, autoPlace: false });
@@ -49,18 +50,48 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   matFolder.add(params, 'metalness', 0, 1, 0.01).onChange(() => { saveParams && saveParams(); updateMaterial(); });
   matFolder.add(params, 'roughness', 0, 1, 0.01).onChange(() => { saveParams && saveParams(); updateMaterial(); });
   matFolder.add(params, 'opacity', 0.01, 1, 0.01).onChange(() => { saveParams && saveParams(); updateMaterial(); });
-  const iorCtl = matFolder.add(params, 'ior', 1.0, 2.5, 0.01).onChange(() => { saveParams && saveParams(); updateMaterial(); });
-  const transCtl = matFolder.add(params, 'useTransmission').onChange(() => { saveParams && saveParams(); updateMaterial(); refreshMaterialRows(); });
   matFolder.add(params, 'fresnel').name('Fresnel Highlight').onChange(() => { saveParams && saveParams(); updateMaterial(); });
   matFolder.addColor(params, 'materialColor').name('Material Color').onChange(() => { saveParams && saveParams(); updateMaterial(); });
   shapeCtl.wireframeColor = matFolder.addColor(params, 'wireframeColor').name('Wireframe Color').onChange(() => { saveParams && saveParams(); updateMaterial(); });
   matFolder.open();
 
+  // Reflection and refraction of the selected object
+  const opticsFolder = gui.addFolder('Reflection & Refraction');
+  let lastTransmission = params.transmission;
+  const onOptics = () => { saveParams && saveParams(); updateMaterial(); };
+  opticsFolder.add(params, 'reflection', 0, 3, 0.01).name('Reflection').onChange(onOptics);
+  opticsFolder.add(params, 'transmission', 0, 1, 0.01).name('Refraction').onChange((v) => {
+    // Wireframe lines would hide what is seen through the glass.
+    if (v > 0 && !(lastTransmission > 0) && params.useWireframe){ params.useWireframe = false; toggleWireframe(false); }
+    lastTransmission = v;
+    onOptics(); refreshMaterialRows();
+  });
+  const iorCtl = opticsFolder.add(params, 'ior', 1.0, 2.33, 0.01).name('Refractive Index').onChange(onOptics);
+  const thickCtl = opticsFolder.add(params, 'thickness', 0, 5, 0.01).name('Thickness').onChange(onOptics);
+  opticsFolder.open();
+
+  // Image texture (JPG/PNG) and its UV mapping
+  const texFolder = gui.addFolder('Texture (UV Mapping)');
+  const onMapping = () => { saveParams && saveParams(); if (texture.onMapping) texture.onMapping(); };
+  texFolder.add({ pick: () => texture.pick && texture.pick() }, 'pick').name('Choose Image (JPG/PNG)');
+  const mapCtls = [
+    texFolder.add({ remove: () => texture.remove && texture.remove() }, 'remove').name('Remove Image'),
+    texFolder.add(params, 'uvMode', UV_MODES).name('UV Mapping').onChange(onMapping),
+    texFolder.add(params, 'uvRepeatU', 0.1, 20, 0.1).name('Repeat U').onChange(onMapping),
+    texFolder.add(params, 'uvRepeatV', 0.1, 20, 0.1).name('Repeat V').onChange(onMapping),
+    texFolder.add(params, 'uvOffsetU', -1, 1, 0.01).name('Offset U').onChange(onMapping),
+    texFolder.add(params, 'uvOffsetV', -1, 1, 0.01).name('Offset V').onChange(onMapping),
+    texFolder.add(params, 'uvRotation', -180, 180, 1).name('Image Rotation').onChange(onMapping),
+    texFolder.add(params, 'mapTint').name('Tint with Color').onChange(onOptics)
+  ];
+  texFolder.open();
+  // The mapping rows only matter once the object has an image.
+  function refreshTextureRows(hasImage){ mapCtls.forEach(c => show(c, hasImage)); }
+
   // Lighting folder
   const lightsFolder = gui.addFolder('Lighting');
   lightsFolder.add(params, 'spotIntensity', 0, 5, 0.01).onChange((v) => { spot.intensity = v; saveParams && saveParams(); });
   lightsFolder.add(params, 'ambientIntensity', 0, 2, 0.01).onChange((v) => { ambient.intensity = v; saveParams && saveParams(); });
-  lightsFolder.add(params, 'envMapIntensity', 0, 5, 0.01).onChange((v) => { if (knotMaterial) knotMaterial.envMapIntensity = v; saveParams && saveParams(); });
   // Reflection controls live in the Scene panel (they belong to the scene, not
   // the object); see setupScenePanel.
   lightsFolder.open();
@@ -95,11 +126,11 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
   const show = (ctl, on) => { if (ctl && ctl.__li) ctl.__li.style.display = on ? '' : 'none'; };
   const showFolder = (f, on) => { const li = f && f.domElement && f.domElement.parentElement; if (li) li.style.display = on ? '' : 'none'; };
 
-  // Glass settings only matter for transparent / transmissive materials.
+  // Glass settings only matter once the object refracts.
   function refreshMaterialRows(){
-    const glass = params.materialType === 'Transparent' || !!params.useTransmission;
-    show(iorCtl, glass);
-    show(transCtl, glass);
+    lastTransmission = params.transmission;
+    show(iorCtl, params.transmission > 0);
+    show(thickCtl, params.transmission > 0);
   }
 
   // Show only the rows the selected shape uses (e.g. a sphere has no p/q, a
@@ -120,6 +151,7 @@ export function setupGUI(params, rebuild, updateMaterial, toggleReflection, togg
 
   refreshForShape(params.objectType);
   setMathFolderVisible(false);
+  refreshTextureRows(false);
 
-  return { gui, geomFolder, matFolder, lightsFolder, viewFolder, sixFolder, refreshForShape, setMathFolderVisible };
+  return { gui, geomFolder, matFolder, lightsFolder, viewFolder, sixFolder, refreshForShape, setMathFolderVisible, refreshTextureRows };
 }
