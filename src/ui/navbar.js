@@ -406,12 +406,13 @@ export function setupNavbar() {
   window.addEventListener('resize', updateMobileMenu);
   updateMobileMenu();
 
-  // Close panels on outside click
+  // Close panels on outside click. The Object panel stays open so the object can
+  // be worked on in the scene next to it; it closes with ✕, Esc or another tab.
   window.addEventListener('pointerdown', (e) => {
     const inNav = navBar.contains(e.target);
     let inPanel = false;
     Object.values(panels).forEach(p => { if (p.contains(e.target)) inPanel = true; });
-    if (!inNav && !inPanel) Object.keys(panels).forEach(k => setPanelVisible(k, false));
+    if (!inNav && !inPanel) Object.keys(panels).forEach(k => { if (k !== 'Object') setPanelVisible(k, false); });
   });
   // Esc closes the open panel (unless a text field is being edited).
   window.addEventListener('keydown', (e) => {
@@ -437,5 +438,5 @@ export function setupNavbar() {
     onChange: (visible) => { if (!visible) Object.keys(panels).forEach(k => setPanelVisible(k, false)); }
   });
 
-  return { navBar, panels, toggleMobileSidebar, showTab, activeInfo, updateLanguage, onLanguageChange, navFloat };
+  return { navBar, panels, toggleMobileSidebar, showTab, hidePanel: (name) => setPanelVisible(name, false), activeInfo, updateLanguage, onLanguageChange, navFloat };
 }

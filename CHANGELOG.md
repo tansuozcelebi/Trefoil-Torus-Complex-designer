@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 # [Unreleased]
+### Changed
+- Gizmo panel: the Hide/Show button moved from the bottom of the panel into its header, next to ✕. Hidden, only the header remains.
+- Object panel stays open when clicking elsewhere (scene, gizmo, statistics). It closes with the new ✕ in its header, **Esc**, or by opening another tab; the header stays visible while the panel is scrolled.
+
+# [1.2.3] (PR #51)
 ### Added
 - About page: a **Highlights** row of cards with the app's own numbers (shapes, environments, languages, export formats), translated in all 20 languages. The counts are read from the app, so they stay correct as it grows.
 - Loading screen with the logo until the app has started; `<noscript>` message.

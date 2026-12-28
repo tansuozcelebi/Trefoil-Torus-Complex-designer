@@ -155,7 +155,7 @@ style.textContent = `
 document.head.appendChild(style);
 
 // Initialize navbar module - replaces ~560 lines of inline navbar setup code
-const { navBar, panels, showTab, activeInfo, updateLanguage, onLanguageChange } = setupNavbar();
+const { navBar, panels, showTab, hidePanel, activeInfo, updateLanguage, onLanguageChange } = setupNavbar();
 
 // Environment panel will receive the toolbar
 const envPanel = panels['Environment'];
@@ -164,10 +164,20 @@ const objectPanel = panels['Object'];
 if (objectPanel){
   const objHandle = document.createElement('div');
   objHandle.className = 'tc-obj-handle';
-  objHandle.textContent = '⇕ ' + getUILabel('objectDrag', getCurrentLanguage());
+  const objTitle = document.createElement('span');
+  objTitle.className = 'tc-obj-title';
+  objTitle.textContent = '⇕ ' + getUILabel('objectDrag', getCurrentLanguage());
+  const objClose = makeCloseButton(getUILabel('close', getCurrentLanguage()));
+  objClose.classList.add('tc-obj-close');
+  objClose.style.fontSize = '14px';
+  objClose.style.padding = '5px 8px';
+  objClose.addEventListener('pointerdown', (e) => e.stopPropagation()); // not a drag
+  objClose.addEventListener('click', () => hidePanel('Object'));
+  objHandle.append(objTitle, objClose);
   // touch-action:none lets the header be dragged on touch devices (otherwise the
   // browser treats the touch as a scroll and pointermove never fires).
-  objHandle.style.cssText = 'cursor:move; user-select:none; touch-action:none; font-size:12px; opacity:0.85; padding:6px 8px 8px; margin:-2px -2px 8px; border-bottom:1px solid rgba(255,255,255,0.1);';
+  // Sticky, so the title and ✕ stay reachable while a long panel is scrolled.
+  objHandle.style.cssText = 'position:sticky; top:-12px; z-index:2; display:flex; align-items:center; justify-content:space-between; cursor:move; user-select:none; touch-action:none; font-size:12px; color:rgba(255,255,255,0.85); background:#16161c; padding:8px 8px 8px 14px; margin:-12px -12px 8px; border-bottom:1px solid rgba(255,255,255,0.1);';
   objectPanel.insertBefore(objHandle, objectPanel.firstChild);
   let od=false, odx=0, ody=0;
   objHandle.addEventListener('pointerdown',(e)=>{
@@ -1214,14 +1224,10 @@ function relabelUI(lang){
     statsClose.title = getUILabel('close', lang);
     touchGizmoAPI.relabel(lang);
   } catch(e) {}
-  const objHandleEl = document.querySelector('.tc-obj-handle');
-  if (objHandleEl) objHandleEl.textContent = '⇕ ' + getUILabel('objectDrag', lang);
-  // Touch-gizmo Hide/Show toggle (built in setupTouchGizmo).
-  const tgToggle = document.querySelector('.tc-gizmo-toggle');
-  if (tgToggle){
-    const vis = tgToggle.dataset.visible !== '0';
-    tgToggle.textContent = getUILabel('gizmo', lang) + ' ' + getUILabel(vis ? 'hide' : 'show', lang);
-  }
+  const objTitleEl = document.querySelector('.tc-obj-title');
+  if (objTitleEl) objTitleEl.textContent = '⇕ ' + getUILabel('objectDrag', lang);
+  const objCloseEl = document.querySelector('.tc-obj-close');
+  if (objCloseEl) objCloseEl.title = getUILabel('close', lang);
   translateGuiRows(lang);
 }
 // Translate the Object panel's dat.GUI folder titles and descriptive controller
@@ -1991,17 +1997,6 @@ window.mountReactNav = async function(){
     return () => {};
   }
 }
-
-// close panels when clicking outside
-window.addEventListener('pointerdown', (e) => {
-  // if click is inside any panel or navbar, ignore
-  const inNav = navBar.contains(e.target);
-  let inPanel = false;
-  Object.values(panels).forEach(p => { if (p.contains(e.target)) inPanel = true; });
-  if (!inNav && !inPanel){
-    Object.keys(panels).forEach(k => panels[k].style.display = 'none');
-  }
-});
 
 // --- Touch 6-axis Transform Gizmo (Mobile/Tablet) ---
 // Initialized from external module
