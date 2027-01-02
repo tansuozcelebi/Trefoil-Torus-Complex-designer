@@ -811,13 +811,30 @@ let ucsHover = null;
 let ucsRaycaster = null;
 let ucsTween = null; // {start,duration,fromPos,fromQuat,toPos,toQuat}
 const UCS_SIZE = 96; // pixels
-const UCS_RECT = { x: 10, y: 10, size: UCS_SIZE };
+const UCS_RECT = { x: 10, y: 10, size: UCS_SIZE }; // from the bottom-left of the canvas
+const ucsMarks = []; // disc, ring and letter of each axis
+
+// Top right corner, or right below the menu bar when that reaches into it.
+function placeUCS(){
+  const gap = 12, left = window.innerWidth - UCS_SIZE - gap;
+  const bar = navBar.getBoundingClientRect();
+  const blocked = bar.width > 0 && bar.right > left - 8 && bar.left < left + UCS_SIZE && bar.top < gap + UCS_SIZE && bar.bottom > gap;
+  UCS_RECT.x = left;
+  UCS_RECT.y = window.innerHeight - (blocked ? bar.bottom + 8 : gap) - UCS_SIZE;
+
+  // See the axes as the camera does, with the labels facing the viewer and the
+  // nearest one on top.
+  ucsCamera.quaternion.copy(camera.quaternion);
+  ucsCamera.position.set(0, 0, 4).applyQuaternion(camera.quaternion);
+  ucsCamera.updateMatrixWorld();
+  ucsMarks.sort((a, b) => a.pos.dot(ucsCamera.position) - b.pos.dot(ucsCamera.position))
+    .forEach(({ parts }, i) => parts.forEach((o, k) => { o.renderOrder = 1000 + i * 3 + k; if (!o.isSprite) o.quaternion.copy(camera.quaternion); }));
+}
 
 function initUCS(){
   if (ucsScene) return;
   ucsScene = new THREE.Scene();
-  ucsCamera = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
-  ucsCamera.position.set(0,0,3);
+  ucsCamera = new THREE.OrthographicCamera(-1.55, 1.55, 1.55, -1.55, 0.1, 10);
   ucsRaycaster = new THREE.Raycaster();
 
   // Root group that holds axes lines and click discs
@@ -854,21 +871,22 @@ function initUCS(){
   // Create clickable discs at axis ends
   function addAxisDisc(axis, color, pos){
     const discG = new THREE.CircleGeometry(0.22, 40);
-    const discM = new THREE.MeshBasicMaterial({ color, depthTest: false });
+    const discM = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true });
     const disc = new THREE.Mesh(discG, discM);
     disc.position.copy(pos);
     disc.renderOrder = 1000;
     disc.userData.axis = axis;
     // subtle outline ring
     const ringG = new THREE.RingGeometry(0.24, 0.26, 40);
-    const ringM = new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false });
+    const ringM = new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false, transparent: true });
     const ring = new THREE.Mesh(ringG, ringM);
     ring.position.copy(pos);
     ring.renderOrder = 999;
     // label sprite
     const letter = axis;
     const letterSprite = makeLetterSprite(letter, color);
-    letterSprite.position.copy(pos.clone().add(new THREE.Vector3(0,0,0.001)));
+    letterSprite.position.copy(pos);
+    ucsMarks.push({ pos, parts: [ring, disc, letterSprite] });
     ucsGroup.add(ring);
     ucsGroup.add(disc);
     ucsGroup.add(letterSprite);
@@ -1229,6 +1247,7 @@ function updatePhysicsGroundY(){
   const surfaceY = ground.position.y;
   const floorY = (currentGroundStyle === 'Clearwater') ? surfaceY - CLEARWATER_DEPTH : surfaceY;
   physics.setGroundY(floorY);
+  physics.setWater(currentGroundStyle === 'Clearwater' ? surfaceY : null);
 }
 
 function setPhysicsEnabled(on){
@@ -1883,12 +1902,12 @@ function animate(){
   requestAnimationFrame(animate);
   updateFpsMeter();
   const now = performance.now() * 0.001;
-  const _dt = Math.min(0.05, (performance.now() - _lastFrameMs) / 1000);
+  const _elapsed = (performance.now() - _lastFrameMs) / 1000;
   _lastFrameMs = performance.now();
 
   // Physics drives object transforms while enabled (skip manual anim then).
   if (params.physics){
-    physics.step(_dt, physicsHeldMesh);
+    physics.step(_elapsed, physicsHeldMesh); // real time, also at low frame rates
   } else {
     // optional auto-rotate the knot object (local rotation)
     if (params.autoRotate && knotMesh){
@@ -1945,8 +1964,6 @@ function animate(){
   // Render UCS corner gizmo
   if (params.showUCSGizmo){
     if (!ucsScene) initUCS();
-    // Align UCS camera to main camera orientation
-    ucsCamera.quaternion.copy(camera.quaternion);
     // run tween if active
     if (ucsTween){
       const nowMs = performance.now();
@@ -1956,17 +1973,8 @@ function animate(){
       if (t >= 1) ucsTween = null;
       if (controls) controls.update();
     }
-    // prepare viewport/scissor in bottom-left corner. If the (bottom-left) stats
-    // overlay sits over the corner, lift the gizmo above it so it stays visible.
-    const size = UCS_SIZE;
-    const px = UCS_RECT.x;
-    let py = UCS_RECT.y;
-    if (statsOverlay && statsOverlay.style.display !== 'none'){
-      const r = statsOverlay.getBoundingClientRect();
-      if (r.left < 140 && r.bottom > window.innerHeight - 150){
-        py = Math.round(window.innerHeight - r.top) + 12;
-      }
-    }
+    placeUCS();
+    const { x: px, y: py, size } = UCS_RECT;
     renderer.autoClear = false;
     renderer.clearDepth();
     renderer.setScissorTest(true);

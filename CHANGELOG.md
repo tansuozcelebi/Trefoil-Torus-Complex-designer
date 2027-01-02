@@ -11,7 +11,13 @@ All notable changes to this project will be documented in this file.
 - Custom shapes: formulas and u/v ranges can be edited in the Object panel; a formula with a mistake turns red and shows the reason.
 - BaskınFoil: wireframe, minimum width and number of lobes.
 
+### Fixed
+- Physics no longer runs in slow motion: it follows real time at any frame rate, and gravity suits the size of the shapes. Collision detection is much faster, above all in the Funnel.
+- Axis (UCS) gizmo: all three labels stay visible from every angle and face the viewer.
+
 ### Changed
+- Physics: bigger objects are heavier, motion is smoother between steps, and objects sink slowly in Clearwater.
+- The axis (UCS) gizmo is in the top right corner, below the menu bar when that reaches into it.
 - `a`, `b`, `p`, `q` are labelled with what they mean for the selected shape, e.g. *Radius (a)*, in all 20 languages. Joint and Surface rows are open by default.
 
 # [1.2.4] (PR #52)
