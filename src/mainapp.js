@@ -8,7 +8,7 @@ import { tabs as TabsConfig } from './ui/tabs.ts';
 import { setupGUI } from './ui/guiMenu.js';
 import { setupScenePanel } from './ui/scenePanel.js';
 import { setupTouchGizmo } from './ui/touchGizmo.js';
-import { getHelpHtml, getCurrentLanguage, setLanguage, languages, getTabLabel, getUILabel, getGuiLabel, getStatsLabel } from './ui/help.js';
+import { getHelpHtml, getCurrentLanguage, setLanguage, languages, getTabLabel, getUILabel, getGuiLabel, getStatsLabel, getShapeUILabel } from './ui/help.js';
 import { getAboutHtml, setAboutStats } from './ui/about.js';
 import { setupExportPanel, EXPORT_FORMATS } from './ui/exportMenu.js';
 import { setupNavbar } from './ui/navbar.js';
@@ -32,6 +32,7 @@ import { createMarble as makeMarble } from './grounds/marble.js';
 import { createStudioEnvironment } from './core/studioEnvironment.js';
 import { createCinematic } from './core/cinematic.js';
 import { SURFACE_DEFAULTS, surfaceParamsFrom, loadImageTexture, mappingUniforms, updateMapping, applyMapping } from './objects/surfaceTexture.js';
+import { ensureModel, getLoadedModel } from './objects/models.js';
 import { injectSeoContent } from './languages-seo.js';
 
 // Raycaster ve pointer tanımı sadece renderer'dan sonra olacak
@@ -609,6 +610,13 @@ function shapeParamsFrom(src){
   return out;
 }
 
+// Presets saved before the superellipsoid had its own exponents used q / 3.
+function withLegacyShapeParams({ type, params: P }){
+  if (type !== 'Superellipsoid' || !P || P.superE1 !== undefined || !P.q) return P;
+  const e = Math.max(0.1, P.q / 3);
+  return { ...P, superE1: e, superE2: e };
+}
+
 // Multi-object: in-memory list and helpers
 let objects = []; // { id, name, desc, type, params, mesh, wireframe, geometry, material }
 let activeId = null;
@@ -643,6 +651,14 @@ function setActive(id){
 }
 
 function addObjectFromPreset(preset){
+  const isModel = preset.type === 'Model';
+  if (isModel && !getLoadedModel(preset.params?.modelId)){
+    // Read the file from the library first, then add it.
+    return ensureModel(preset.params?.modelId).then(() => addObjectFromPreset(preset)).catch(e => {
+      console.warn('Model could not be opened', e);
+      alert(getShapeUILabel('modelGone', getCurrentLanguage()));
+    });
+  }
   const id = nextId++;
   // curated pleasant palette (materialColor, wireframeColor)
   const palette = [
@@ -675,7 +691,7 @@ function addObjectFromPreset(preset){
       uSegments: preset.params?.uSegments ?? params.uSegments,
       vSegments: preset.params?.vSegments ?? params.vSegments,
       magnitude: preset.params?.magnitude ?? params.magnitude,
-      ...shapeParamsFrom(preset.params),
+      ...shapeParamsFrom(withLegacyShapeParams(preset)),
       // randomized metallic material defaults
       materialType: 'Metallic',
       metalness: 0.9,
@@ -686,8 +702,8 @@ function addObjectFromPreset(preset){
       fresnel: params.fresnel,
       materialColor: preset.params?.materialColor ?? matColor,
       wireframeColor: preset.params?.wireframeColor ?? wireColor,
-      // view
-      useWireframe: params.useWireframe,
+      // view (imported models start without lines and don't pass that on)
+      useWireframe: isModel ? false : (getShapeKind(params.objectType) === 'model' || params.useWireframe),
       posX: preset.params?.posX ?? 0, 
       posY: preset.params?.posY ?? 0, 
       posZ: preset.params?.posZ ?? 0, 
@@ -753,7 +769,7 @@ function refreshObjectsList(){
     del.onclick = () => {
       // remove meshes from scene
       if (o.wireframe){ try { o.wireframe.geometry.dispose(); o.wireframe.material.dispose(); } catch(e){} if (o.wireframe.parent) o.wireframe.parent.remove(o.wireframe); }
-      if (o.mesh){ try { o.mesh.geometry.dispose(); o.mesh.material.dispose(); } catch(e){} if (o.mesh.parent) o.mesh.parent.remove(o.mesh); }
+      if (o.mesh){ try { o.mesh.geometry.dispose(); disposeMaterial(o.mesh.material); } catch(e){} if (o.mesh.parent) o.mesh.parent.remove(o.mesh); }
       if (o.texture) o.texture.dispose();
       objects = objects.filter(x => x.id !== o.id);
       if (activeId === o.id){ activeId = objects[0]?.id ?? null; setActive(activeId); }
@@ -795,13 +811,30 @@ let ucsHover = null;
 let ucsRaycaster = null;
 let ucsTween = null; // {start,duration,fromPos,fromQuat,toPos,toQuat}
 const UCS_SIZE = 96; // pixels
-const UCS_RECT = { x: 10, y: 10, size: UCS_SIZE };
+const UCS_RECT = { x: 10, y: 10, size: UCS_SIZE }; // from the bottom-left of the canvas
+const ucsMarks = []; // disc, ring and letter of each axis
+
+// Top right corner, or right below the menu bar when that reaches into it.
+function placeUCS(){
+  const gap = 12, left = window.innerWidth - UCS_SIZE - gap;
+  const bar = navBar.getBoundingClientRect();
+  const blocked = bar.width > 0 && bar.right > left - 8 && bar.left < left + UCS_SIZE && bar.top < gap + UCS_SIZE && bar.bottom > gap;
+  UCS_RECT.x = left;
+  UCS_RECT.y = window.innerHeight - (blocked ? bar.bottom + 8 : gap) - UCS_SIZE;
+
+  // See the axes as the camera does, with the labels facing the viewer and the
+  // nearest one on top.
+  ucsCamera.quaternion.copy(camera.quaternion);
+  ucsCamera.position.set(0, 0, 4).applyQuaternion(camera.quaternion);
+  ucsCamera.updateMatrixWorld();
+  ucsMarks.sort((a, b) => a.pos.dot(ucsCamera.position) - b.pos.dot(ucsCamera.position))
+    .forEach(({ parts }, i) => parts.forEach((o, k) => { o.renderOrder = 1000 + i * 3 + k; if (!o.isSprite) o.quaternion.copy(camera.quaternion); }));
+}
 
 function initUCS(){
   if (ucsScene) return;
   ucsScene = new THREE.Scene();
-  ucsCamera = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
-  ucsCamera.position.set(0,0,3);
+  ucsCamera = new THREE.OrthographicCamera(-1.55, 1.55, 1.55, -1.55, 0.1, 10);
   ucsRaycaster = new THREE.Raycaster();
 
   // Root group that holds axes lines and click discs
@@ -838,21 +871,22 @@ function initUCS(){
   // Create clickable discs at axis ends
   function addAxisDisc(axis, color, pos){
     const discG = new THREE.CircleGeometry(0.22, 40);
-    const discM = new THREE.MeshBasicMaterial({ color, depthTest: false });
+    const discM = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true });
     const disc = new THREE.Mesh(discG, discM);
     disc.position.copy(pos);
     disc.renderOrder = 1000;
     disc.userData.axis = axis;
     // subtle outline ring
     const ringG = new THREE.RingGeometry(0.24, 0.26, 40);
-    const ringM = new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false });
+    const ringM = new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false, transparent: true });
     const ring = new THREE.Mesh(ringG, ringM);
     ring.position.copy(pos);
     ring.renderOrder = 999;
     // label sprite
     const letter = axis;
     const letterSprite = makeLetterSprite(letter, color);
-    letterSprite.position.copy(pos.clone().add(new THREE.Vector3(0,0,0.001)));
+    letterSprite.position.copy(pos);
+    ucsMarks.push({ pos, parts: [ring, disc, letterSprite] });
     ucsGroup.add(ring);
     ucsGroup.add(disc);
     ucsGroup.add(letterSprite);
@@ -1173,9 +1207,9 @@ function colliderSpecFor(o){
       cx += pos.getX(idx); cy += pos.getY(idx); cz += pos.getZ(idx);
     }
     cx /= ringSize; cy /= ringSize; cz /= ringSize;
-    // joint-weighted tubes vary in thickness: use this ring's measured radius
+    // joint-weighted or stretched tubes vary in thickness: use this ring's measured radius
     let rr = r;
-    if (!isFoil && (o.params && o.params.jointWeight)){
+    if (!isFoil && o.params && (o.params.jointWeight || [o.params.scaleX, o.params.scaleY, o.params.scaleZ].some(k => k !== 1))){
       const i0 = ri * ringSize;
       rr = Math.max(0.12, Math.hypot(pos.getX(i0) - cx, pos.getY(i0) - cy, pos.getZ(i0) - cz));
     }
@@ -1213,6 +1247,7 @@ function updatePhysicsGroundY(){
   const surfaceY = ground.position.y;
   const floorY = (currentGroundStyle === 'Clearwater') ? surfaceY - CLEARWATER_DEPTH : surfaceY;
   physics.setGroundY(floorY);
+  physics.setWater(currentGroundStyle === 'Clearwater' ? surfaceY : null);
 }
 
 function setPhysicsEnabled(on){
@@ -1310,7 +1345,7 @@ function translateGuiRows(lang){
     });
     root.querySelectorAll('.property-name').forEach(el => {
       if (el.dataset.enLabel === undefined) el.dataset.enLabel = el.textContent.trim();
-      el.textContent = getGuiLabel(el.dataset.enLabel, lang);
+      el.textContent = getGuiLabel(el.dataset.enLabel, lang) + (el.dataset.suffix || '');
     });
   } catch(e) {}
 }
@@ -1320,8 +1355,17 @@ if (onLanguageChange) onLanguageChange(relabelUI);
 // in the HDR buffer, where the same amount would glow far too much.
 const fresnelGain = { value: 1 };
 
+// Imported models can have one material per part.
+function disposeMaterial(m){ [].concat(m).forEach(x => x.dispose()); }
+
 function createMaterial(){
   const rec = getActiveRecord();
+  const model = params.objectType === 'Model' && params.originalMaterial ? getLoadedModel(params.modelId) : null;
+  if (model && model.original) return model.materials.map(m => {
+    const own = m.clone();
+    if (own.isMeshStandardMaterial) own.envMap = getStudioMap();
+    return own;
+  });
   const map = rec?.texture || null;
   const glass = params.transmission || 0;
   const mat = new THREE.MeshPhysicalMaterial({
@@ -1382,6 +1426,7 @@ imageInput.addEventListener('change', async () => {
 function setObjectTexture(rec, tex){
   if (rec.texture) rec.texture.dispose();
   rec.texture = tex;
+  if (tex && params.objectType === 'Model'){ params.originalMaterial = false; refreshForShape(); }
   if (rec.id !== activeId) setActive(rec.id);
   if (tex){ params.useWireframe = false; toggleWireframe(false); } // the lines would cover the image
   saveParamsToActive();
@@ -1403,7 +1448,7 @@ function rebuild(){
   if (knotMesh){
     // dispose previous mesh geometry/material safely
     try { if (knotMesh.geometry) knotMesh.geometry.dispose(); } catch(e) {}
-    try { if (knotMesh.material) knotMesh.material.dispose(); } catch(e) {}
+    try { if (knotMesh.material) disposeMaterial(knotMesh.material); } catch(e) {}
     // removing knotMesh also removes child wireframeMesh if attached
     if (knotMesh.parent) knotMesh.parent.remove(knotMesh);
     else scene.remove(knotMesh);
@@ -1418,66 +1463,21 @@ function rebuild(){
   }
 
   // choose geometry implementation based on user selection
-  let isFoil = false;
-  let shapeKind = 'ribbon';
-  if (params.objectType === 'BaskınFoil') {
-    isFoil = true;
-    // Create variable-width ribbon along torus-like curve
-    const segs = uSeg;
-    const halfWBase = 0.2 * (params.magnitude ?? 1.0);
-    const positions = new Float32Array(segs * 2 * 3);
-    const indices = [];
-    function curvePos(t){
-      const a = params.a, b = params.b, p = params.p, q = params.q;
-      const x = (a + b * Math.cos(q * t)) * Math.cos(p * t);
-      const y = (a + b * Math.cos(q * t)) * Math.sin(p * t);
-      const z = b * Math.sin(q * t);
-      return new THREE.Vector3(x, z, y); // y<->z değişikliği görsel oryantasyon için
-    }
-    const pts = []; const tangents = [];
-    for(let i=0;i<segs;i++){ const t = (i/segs)*Math.PI*2; pts.push(curvePos(t)); }
-    for(let i=0;i<segs;i++){ const p0 = pts[i]; const p1 = pts[(i+1)%segs]; tangents.push(new THREE.Vector3().subVectors(p1,p0).normalize()); }
-    for(let i=0;i<segs;i++){
-      const t = (i/segs);
-      // width modulation sin tabanlı - magnitude etkisi
-      const widthMod = (Math.sin(t*Math.PI*2*params.q) * 0.5 + 0.5); // 0..1
-      const halfW = halfWBase * (0.25 + 0.75*widthMod);
-      const pnt = pts[i];
-      const tan = tangents[i];
-      let up = new THREE.Vector3(0,1,0);
-      // up eğer tan'a çok paralel ise farklı eksen seç
-      if (Math.abs(tan.dot(up)) > 0.95) up = new THREE.Vector3(1,0,0);
-      let side = new THREE.Vector3().crossVectors(up, tan).normalize();
-      if (side.lengthSq() < 1e-5) side = new THREE.Vector3(1,0,0);
-      const left = new THREE.Vector3().addVectors(pnt, side.clone().multiplyScalar(-halfW));
-      const right = new THREE.Vector3().addVectors(pnt, side.clone().multiplyScalar(halfW));
-      positions.set([left.x,left.y,left.z], i*6 + 0);
-      positions.set([right.x,right.y,right.z], i*6 + 3);
-      const i2 = (i+1)%segs;
-      indices.push(i*2, i*2+1, i2*2);
-      indices.push(i*2+1, i2*2+1, i2*2);
-    }
-    knotGeometry = new THREE.BufferGeometry();
-    knotGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    knotGeometry.setIndex(indices);
-    knotGeometry.computeVertexNormals();
-  } else {
-    // Knots/curves (tube with optional joint weighting) and all surfaces
-    // (parametric / explicit / implicit / custom formulas) come from the shape
-    // library. Lower quality on mobile, like the tube LOD above.
-    const built = buildShapeGeometry(params, {
-      uSegments: uSeg,
-      surfSegments: isMobile ? Math.min(params.surfSegments, 64) : params.surfSegments,
-      resolution: isMobile ? Math.min(params.resolution, 40) : params.resolution
-    });
-    knotGeometry = built.geometry;
-    shapeKind = built.kind;
-    lastShapeError = built.error || null;
-    if (lastShapeError) console.warn('[shape]', lastShapeError);
-    try { window.dispatchEvent(new CustomEvent('tc-shape-built', { detail: { type: params.objectType, error: lastShapeError } })); } catch(e) {}
-  }
+  // Knots/curves (tube with optional joint weighting), the ribbon and all surfaces
+  // (parametric / explicit / implicit / custom formulas) come from the shape
+  // library. Lower quality on mobile, like the tube LOD above.
+  const built = buildShapeGeometry(params, {
+    uSegments: uSeg,
+    surfSegments: isMobile ? Math.min(params.surfSegments, 64) : params.surfSegments,
+    resolution: isMobile ? Math.min(params.resolution, 40) : params.resolution
+  });
+  knotGeometry = built.geometry;
+  const shapeKind = built.kind;
+  lastShapeError = built.error || null;
+  if (lastShapeError) console.warn('[shape]', lastShapeError);
+  try { window.dispatchEvent(new CustomEvent('tc-shape-built', { detail: { type: params.objectType, error: lastShapeError } })); } catch(e) {}
   // center geometry so the object is centered at origin
-  if (knotGeometry && typeof knotGeometry.center === 'function'){
+  if (knotGeometry && shapeKind !== 'model'){ // models are centred on import
     knotGeometry.center();
     knotGeometry.computeBoundingSphere();
   }
@@ -1522,18 +1522,7 @@ function rebuild(){
   }
 
   // wireframe overlay as child of knotMesh so centers/d transforms match exactly
-  if (!isFoil) { // foil için wireframe çok karmaşık görünebilir, isteğe bağlı ileride eklenir
-    // Box models (KREATV) read better with just their outline edges.
-    const geo2 = shapeKind === 'tv' ? new THREE.EdgesGeometry(knotGeometry, 20) : new THREE.WireframeGeometry(knotGeometry);
-    const mat2 = new THREE.LineBasicMaterial({ color: new THREE.Color(params.wireframeColor), transparent: true, opacity: 0.6 });
-    wireframeMesh = new THREE.LineSegments(geo2, mat2);
-    wireframeMesh.renderOrder = 1;
-    knotMesh.add(wireframeMesh);
-    wireframeMesh.visible = params.useWireframe;
-  } else {
-    wireframeMesh = null;
-  }
-
+  if (shapeKind !== 'model') createWireframe();
   toggleWireframe(params.useWireframe);
   // Object panel shows only the rows this shape uses.
   try { refreshForShape(params.objectType); } catch(e) {}
@@ -1570,7 +1559,7 @@ function applyTransform(){
 
 function updateMaterial(){
   if (!knotMaterial) return;
-  knotMaterial.dispose();
+  disposeMaterial(knotMaterial);
   knotMaterial = createMaterial();
   if (knotMesh) knotMesh.material = knotMaterial;
   const rec = getActiveRecord();
@@ -1581,7 +1570,33 @@ function updateMaterial(){
   }
 }
 
+function createWireframe(){
+  const kind = getShapeKind(params.objectType);
+  let geo;
+  if (kind === 'model'){
+    // Imported models can be huge: list every triangle's edges without merging.
+    const src = knotGeometry.index.array, lines = new Uint32Array(src.length * 2);
+    for (let i = 0, k = 0; i < src.length; i += 3){
+      lines[k++] = src[i]; lines[k++] = src[i + 1]; lines[k++] = src[i + 1]; lines[k++] = src[i + 2]; lines[k++] = src[i + 2]; lines[k++] = src[i];
+    }
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', knotGeometry.attributes.position.clone());
+    geo.setIndex(new THREE.BufferAttribute(lines, 1));
+  } else {
+    // Box models (KREATV) read better with just their outline edges.
+    geo = kind === 'tv' ? new THREE.EdgesGeometry(knotGeometry, 20) : new THREE.WireframeGeometry(knotGeometry);
+  }
+  const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(params.wireframeColor), transparent: true, opacity: 0.6 });
+  wireframeMesh = new THREE.LineSegments(geo, mat);
+  wireframeMesh.renderOrder = 1;
+  knotMesh.add(wireframeMesh);
+  const rec = getActiveRecord();
+  if (rec) rec.wireframe = wireframeMesh;
+}
+
 function toggleWireframe(v){
+  // Models get their wireframe the first time it is shown.
+  if (v && !wireframeMesh && knotMesh) createWireframe();
   if (!wireframeMesh) return;
   wireframeMesh.visible = v;
 }
@@ -1887,12 +1902,12 @@ function animate(){
   requestAnimationFrame(animate);
   updateFpsMeter();
   const now = performance.now() * 0.001;
-  const _dt = Math.min(0.05, (performance.now() - _lastFrameMs) / 1000);
+  const _elapsed = (performance.now() - _lastFrameMs) / 1000;
   _lastFrameMs = performance.now();
 
   // Physics drives object transforms while enabled (skip manual anim then).
   if (params.physics){
-    physics.step(_dt, physicsHeldMesh);
+    physics.step(_elapsed, physicsHeldMesh); // real time, also at low frame rates
   } else {
     // optional auto-rotate the knot object (local rotation)
     if (params.autoRotate && knotMesh){
@@ -1949,8 +1964,6 @@ function animate(){
   // Render UCS corner gizmo
   if (params.showUCSGizmo){
     if (!ucsScene) initUCS();
-    // Align UCS camera to main camera orientation
-    ucsCamera.quaternion.copy(camera.quaternion);
     // run tween if active
     if (ucsTween){
       const nowMs = performance.now();
@@ -1960,17 +1973,8 @@ function animate(){
       if (t >= 1) ucsTween = null;
       if (controls) controls.update();
     }
-    // prepare viewport/scissor in bottom-left corner. If the (bottom-left) stats
-    // overlay sits over the corner, lift the gizmo above it so it stays visible.
-    const size = UCS_SIZE;
-    const px = UCS_RECT.x;
-    let py = UCS_RECT.y;
-    if (statsOverlay && statsOverlay.style.display !== 'none'){
-      const r = statsOverlay.getBoundingClientRect();
-      if (r.left < 140 && r.bottom > window.innerHeight - 150){
-        py = Math.round(window.innerHeight - r.top) + 12;
-      }
-    }
+    placeUCS();
+    const { x: px, y: py, size } = UCS_RECT;
     renderer.autoClear = false;
     renderer.clearDepth();
     renderer.setScissorTest(true);
@@ -2005,12 +2009,20 @@ function restActiveOnGround(){
   try { gui.updateDisplay(); } catch(e) {}
 }
 function addShapeFromLibrary(type, name, desc, defaults){
-  const [sx, sz] = SHAPE_SLOTS[objects.length % SHAPE_SLOTS.length];
+  const n = objects.length, [sx, z0] = SHAPE_SLOTS[n % SHAPE_SLOTS.length];
+  const sz = z0 - Math.floor(n / SHAPE_SLOTS.length) * 14; // further rows behind the first
   addObjectFromPreset({ name, desc, type, params: { ...defaults, posX: sx, posY: 0, posZ: sz, rotX: 0, rotY: 0, rotZ: 0 } });
   restActiveOnGround();
   updateStats();
 }
+// Imported models: any number of copies, all sharing one geometry.
+async function addModelFromLibrary({ id, name }){
+  const { original } = await ensureModel(id);
+  addShapeFromLibrary('Model', name, '', { modelId: id, originalMaterial: original, a: 2 });
+}
 setupShapeLibrary(panels['Shapes'], {
+  addModel: addModelFromLibrary,
+  open: () => showTab('Shapes'),
   getLang: getCurrentLanguage,
   getParams: () => params,
   onLanguageChange,

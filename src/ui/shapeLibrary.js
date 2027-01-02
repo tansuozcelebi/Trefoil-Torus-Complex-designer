@@ -3,6 +3,7 @@
 // custom formula and add it / apply it to the selected object.
 import { SHAPE_GROUPS, compileExpression, getShapeKind } from '../objects/shapes.js';
 import { getShapeUILabel } from './help.js';
+import { setupModelLibrary } from './modelLibrary.js';
 
 // Nicer starting parameters for a few shapes (everything else uses the base).
 const BASE = { a: 2, b: 1, p: 2, q: 3, tubeRadius: 0.25, uSegments: 400, vSegments: 32 };
@@ -11,7 +12,6 @@ const SHAPE_DEFAULTS = {
   Lissajous: { a: 1.6, tubeRadius: 0.18 },
   Spring: { a: 1.6, b: 0.7, q: 5, tubeRadius: 0.2 },
   'Torus Ring': { tubeRadius: 0.35, jointWeight: 0.7, jointCount: 12, jointSharpness: 3 },
-  Superellipsoid: { q: 1.2 },
   'Twisted Torus': { p: 3 },
   KREATV: { materialColor: '#2b2f37', wireframeColor: '#6b7484' }
 };
@@ -69,8 +69,9 @@ export function setupShapeLibrary(panel, api){
     panel.appendChild(el('strong', '', L('library')));
     panel.appendChild(el('div', 'margin-top:4px; font-size:12px; opacity:0.7;', L('hint')));
 
-    const list = el('div', 'margin-top:6px; max-height:36vh; overflow-y:auto; padding-right:2px;');
+    const list = el('div', 'margin-top:6px; max-height:44vh; overflow-y:auto; padding-right:2px;');
     list.className = 'tc-shapes-scroll';
+    list.appendChild(models.element());
     SHAPE_GROUPS.forEach(g => {
       const box = el('div', css.group(g.color));
       const head = el('button', css.head);
@@ -185,6 +186,9 @@ export function setupShapeLibrary(panel, api){
     status = { text: '✓ ' + (asNew ? L('add').replace('+', '').trim() : L('apply')), ok: true };
     draft = d; render();
   }
+
+  const models = setupModelLibrary({ L, css, el, isOpen: () => open.mine !== false, setOpen: (v) => { open.mine = v; try { localStorage.setItem(OPEN_KEY, JSON.stringify(open)); } catch(e) {} },
+    rerender: () => { draft = readDraft(); render(); }, addModel: api.addModel, openPanel: api.open });
 
   // Shape builds can still fail at runtime (e.g. NaN-only formulas): surface it.
   window.addEventListener('tc-shape-built', (e) => {

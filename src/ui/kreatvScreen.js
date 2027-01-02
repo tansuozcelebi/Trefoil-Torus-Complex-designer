@@ -9,7 +9,7 @@ import { CSS3DRenderer, CSS3DObject } from 'three/examples/jsm/renderers/CSS3DRe
 export const KREATV_VIDEO_ID = 'VqpZqw_ES44';
 const EMBED_URL = `https://www.youtube.com/embed/${KREATV_VIDEO_ID}?autoplay=1&mute=1&loop=1&playlist=${KREATV_VIDEO_ID}`
   + '&controls=0&modestbranding=1&rel=0&playsinline=1&enablejsapi=1';
-const PX_W = 960, PX_H = 540;
+const PX_W = 960; // the height follows the screen's proportions
 
 let _logoTexture = null;
 function logoTexture(){
@@ -59,7 +59,7 @@ export function createKreaTvLayer({ scene, camera, before }){
     mesh.add(badge);
 
     const el = document.createElement('div');
-    el.style.cssText = `width:${PX_W}px; height:${PX_H}px; background:#000; backface-visibility:hidden;`;
+    el.style.cssText = `width:${PX_W}px; height:${Math.round(PX_W * screen.h / screen.w)}px; background:#000; backface-visibility:hidden;`;
     const iframe = document.createElement('iframe');
     iframe.src = EMBED_URL;
     iframe.title = 'KREATV';

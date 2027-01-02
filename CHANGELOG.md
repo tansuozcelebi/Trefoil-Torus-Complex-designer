@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 # [Unreleased]
 ### Added
+- Shape library: **My Models**. Import GLB, GLTF (also Draco/Meshopt compressed), FBX, OBJ + MTL, STL and PLY files with the file picker or by dropping them anywhere on the page. They are stored on the device (IndexedDB, nothing is uploaded) with a thumbnail, and can be added to the scene any number of times; copies share one geometry.
+- Imported models keep their own materials and textures (*Original Materials* in the Object panel) or use the app's material, texture mapping, wireframe, physics, presets and export.
+- Object panel: every shape now shows all the values in its formula. New rows include cylinder and cone height, helicoid/shell/Dini turns, Möbius twist, ripple frequency and damping, gyroid thickness, spring taper, Lissajous phases, saddle curvature, superellipsoid exponents and KREATV width, height, depth, stand and frame.
+- All shapes except KREATV can be scaled along X, Y and Z; parametric surfaces can be drawn partially (start/end of u and v).
+- Custom shapes: formulas and u/v ranges can be edited in the Object panel; a formula with a mistake turns red and shows the reason.
+- BaskınFoil: wireframe, minimum width and number of lobes.
+
+### Fixed
+- Physics no longer runs in slow motion: it follows real time at any frame rate, and gravity suits the size of the shapes. Collision detection is much faster, above all in the Funnel.
+- Axis (UCS) gizmo: all three labels stay visible from every angle and face the viewer.
+
+### Changed
+- Physics: bigger objects are heavier, motion is smoother between steps, and objects sink slowly in Clearwater.
+- The axis (UCS) gizmo is in the top right corner, below the menu bar when that reaches into it.
+- `a`, `b`, `p`, `q` are labelled with what they mean for the selected shape, e.g. *Radius (a)*, in all 20 languages. Joint and Surface rows are open by default.
+
+# [1.2.4] (PR #52)
+### Added
 - **Mermer** environment: dark polished marble slabs with veins, spotlight pools and a slightly blurred reflection, modelled on the 3dp.krea.tr showroom floor. It switches on HDR, fill light and motion blur; leaving it restores the previous look.
 - Environment panel: **HDR (Realistic)** (floating-point rendering with ACES tone mapping), **Fill Light** and **Motion Blur** (per pixel, for camera and object movement) can be used in every environment.
 - Object panel, per object: **Reflection** strength, **Refraction** with refractive index and thickness, and **Texture (UV Mapping)**: cover the object with a JPG or PNG from the device, with UV, box, sphere, cylinder or planar mapping, repeat, offset, rotation and tint. Works on shapes without UV coordinates too. Images stay in the browser and are not saved with presets.

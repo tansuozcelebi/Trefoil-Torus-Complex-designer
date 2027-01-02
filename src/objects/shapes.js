@@ -5,6 +5,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TrefoilCurve } from './trefoil.js';
 import { SeptafoilCurve } from './septafoil.js';
 import { buildKreaTvGeometry } from './kreatv.js';
+import { getLoadedModel } from './models.js';
 
 // Shape library: every object type the designer can build, grouped by kind.
 //   curve      — closed/open 3D curve swept into a tube (supports joint weighting)
@@ -12,10 +13,16 @@ import { buildKreaTvGeometry } from './kreatv.js';
 //   explicit   — height field z = f(x, y)
 //   implicit   — level set F(x, y, z) = 0 (polygonised with marching cubes)
 //   custom-*   — user formulas for the three surface kinds
+//   model      — an imported file (GLB, FBX, OBJ, …; see models.js)
 //   tv         — KREATV, a TV model whose screen plays a video (see kreatv.js)
 // Surfaces use the math convention (z up) and are mapped to three.js (y up).
 
 const TAU = Math.PI * 2;
+
+// Every shape lists all the numbers in its formula, so all of them can be edited:
+//   uses / labels — which of the shared a, b, p, q it has and what they mean
+//   params        — its own values: [key, label, suffix, default, min, max, step]
+// The defaults give the classic form of the shape.
 
 // ---------------------------------------------------------------- curves --
 class FnCurve extends THREE.Curve {
@@ -23,26 +30,36 @@ class FnCurve extends THREE.Curve {
   getPoint(t, target = new THREE.Vector3()){ return this.fn(t, target); }
 }
 
+const KNOT_LABELS = { a: 'Major Radius', b: 'Minor Radius', p: 'Windings', q: 'Windings' };
 export const CURVES = [
   { id: 'Trefoil', desc: 'Torus knot (p, q)', closed: true, uses: ['a', 'b', 'p', 'q'],
+    labels: KNOT_LABELS,
     make: (P) => new TrefoilCurve(P.a, P.b, P.p, P.q) },
   { id: 'Septafoil', desc: 'Torus knot, many lobes', closed: true, uses: ['a', 'b', 'p', 'q'],
+    labels: KNOT_LABELS,
     make: (P) => new SeptafoilCurve(P.a, P.b, P.p, P.q) },
   { id: 'Figure-Eight', desc: 'The 4₁ knot', closed: true, uses: ['a', 'b'],
+    labels: { a: 'Size', b: 'Height' },
+    params: [['fig8Core', 'Core Radius', '', 2, 0, 5, 0.01]],
     make: (P) => { const s = P.a / 2; return new FnCurve((t, o) => {
-      const th = t * TAU; const r = 2 + Math.cos(2 * th);
+      const th = t * TAU; const r = P.fig8Core + Math.cos(2 * th);
       return o.set(s * r * Math.cos(3 * th), s * r * Math.sin(3 * th), s * P.b * Math.sin(4 * th));
     }); } },
   { id: 'Lissajous', desc: 'Lissajous knot (q, p, 2(p+q)−3)', closed: true, uses: ['a', 'b', 'p', 'q'],
-    make: (P) => { const s = P.a * 1.4, nx = P.q, ny = P.p, nz = 2 * (P.p + P.q) - 3;
+    labels: { a: 'Size', b: 'Depth', p: 'Frequency', q: 'Frequency' }, // y: p, x: q
+    params: [['lissNz', 'Frequency', ' Z (0=auto)', 0, 0, 60, 1],
+      ['lissPhaseX', 'Phase', ' X', 0.7, 0, 6.28, 0.01], ['lissPhaseY', 'Phase', ' Y', 0.2, 0, 6.28, 0.01], ['lissPhaseZ', 'Phase', ' Z', 0, 0, 6.28, 0.01]],
+    make: (P) => { const s = P.a * 1.4, nx = P.q, ny = P.p, nz = P.lissNz || 2 * (P.p + P.q) - 3;
       return new FnCurve((t, o) => { const th = t * TAU;
-        return o.set(s * Math.cos(nx * th + 0.7), s * Math.cos(ny * th + 0.2), s * P.b * Math.cos(nz * th));
+        return o.set(s * Math.cos(nx * th + P.lissPhaseX), s * Math.cos(ny * th + P.lissPhaseY), s * P.b * Math.cos(nz * th + P.lissPhaseZ));
       }); } },
   { id: 'Spring', desc: 'Helix — q turns, pitch b', closed: false, uses: ['a', 'b', 'q'],
-    make: (P) => { const turns = Math.max(1, P.q); return new FnCurve((t, o) => { const th = t * TAU * turns;
-      return o.set(P.a * Math.cos(th), P.a * Math.sin(th), (t - 0.5) * turns * 2 * P.b);
+    labels: { a: 'Radius', b: 'Pitch', q: 'Turns' },
+    params: [['springTaper', 'Taper', '', 0, -0.95, 0.95, 0.01]],
+    make: (P) => { const turns = Math.max(1, P.q); return new FnCurve((t, o) => { const th = t * TAU * turns, r = P.a * (1 - P.springTaper * t);
+      return o.set(r * Math.cos(th), r * Math.sin(th), (t - 0.5) * turns * 2 * P.b);
     }); } },
-  { id: 'Torus Ring', desc: 'Circle of radius a', closed: true, uses: ['a'],
+  { id: 'Torus Ring', desc: 'Circle of radius a', closed: true, uses: ['a'], labels: { a: 'Radius' },
     make: (P) => new FnCurve((t, o) => o.set(P.a * Math.cos(t * TAU), P.a * Math.sin(t * TAU), 0)) }
 ];
 
@@ -50,66 +67,75 @@ export const CURVES = [
 // fn(u, v) with u, v in [0, 1] → [x, y, z] (math, z up)
 const spow = (x, e) => Math.sign(x) * Math.pow(Math.abs(x), e);
 export const PARAMETRIC = [
-  { id: 'Sphere', desc: 'Radius-a sphere', uses: ['a'], fn: (u, v, P) => { const th = u * TAU, ph = v * Math.PI;
+  { id: 'Sphere', desc: 'Radius-a sphere', uses: ['a'], labels: { a: 'Radius' }, fn: (u, v, P) => { const th = u * TAU, ph = v * Math.PI;
       return [P.a * Math.sin(ph) * Math.cos(th), P.a * Math.sin(ph) * Math.sin(th), P.a * Math.cos(ph)]; } },
-  { id: 'Torus', desc: 'Donut — R = a, r = 0.7·b', uses: ['a', 'b'], fn: (u, v, P) => { const th = u * TAU, ph = v * TAU, R = P.a, r = 0.7 * P.b;
+  { id: 'Torus', desc: 'Donut — R = a, r = 0.7·b', uses: ['a', 'b'], labels: { a: 'Major Radius', b: 'Minor Radius' }, fn: (u, v, P) => { const th = u * TAU, ph = v * TAU, R = P.a, r = 0.7 * P.b;
       return [(R + r * Math.cos(ph)) * Math.cos(th), (R + r * Math.cos(ph)) * Math.sin(th), r * Math.sin(ph)]; } },
-  { id: 'Möbius Strip', desc: 'One-sided band', uses: ['a', 'b'], fn: (u, v, P) => { const th = u * TAU, t = (v * 2 - 1) * 0.8 * P.b, R = P.a;
-      return [(R + t * Math.cos(th / 2)) * Math.cos(th), (R + t * Math.cos(th / 2)) * Math.sin(th), t * Math.sin(th / 2)]; } },
-  { id: 'Klein Bottle', desc: 'Figure-8 immersion', uses: ['a'], fn: (u, v, P) => { const a = u * TAU, b = v * TAU, R = 0.9 * P.a;
-      const k = R + Math.cos(a / 2) * Math.sin(b) - Math.sin(a / 2) * Math.sin(2 * b);
-      return [k * Math.cos(a), k * Math.sin(a), Math.sin(a / 2) * Math.sin(b) + Math.cos(a / 2) * Math.sin(2 * b)]; } },
-  { id: 'Helicoid', desc: 'Minimal ruled surface', uses: ['a', 'b'], fn: (u, v, P) => { const r = (u * 2 - 1) * P.a, th = v * TAU * 2;
+  { id: 'Möbius Strip', desc: 'One-sided band', uses: ['a', 'b'], labels: { a: 'Radius', b: 'Width' }, params: [['mobiusTwist', 'Twist', ' (×180°)', 1, 0, 12, 1]], fn: (u, v, P) => { const th = u * TAU, t = (v * 2 - 1) * 0.8 * P.b, R = P.a;
+      return [(R + t * Math.cos(P.mobiusTwist * th / 2)) * Math.cos(th), (R + t * Math.cos(P.mobiusTwist * th / 2)) * Math.sin(th), t * Math.sin(P.mobiusTwist * th / 2)]; } },
+  { id: 'Klein Bottle', desc: 'Figure-8 immersion', uses: ['a'], labels: { a: 'Major Radius' }, params: [['kleinTube', 'Minor Radius', '', 1, 0.1, 2, 0.01]], fn: (u, v, P) => { const a = u * TAU, b = v * TAU, R = 0.9 * P.a;
+      const T = P.kleinTube, k = R + T * (Math.cos(a / 2) * Math.sin(b) - Math.sin(a / 2) * Math.sin(2 * b));
+      return [k * Math.cos(a), k * Math.sin(a), T * (Math.sin(a / 2) * Math.sin(b) + Math.cos(a / 2) * Math.sin(2 * b))]; } },
+  { id: 'Helicoid', desc: 'Minimal ruled surface', uses: ['a', 'b'], labels: { a: 'Radius', b: 'Pitch' }, params: [['helicoidTurns', 'Turns', '', 2, 0.25, 10, 0.25]], fn: (u, v, P) => { const r = (u * 2 - 1) * P.a, th = v * TAU * P.helicoidTurns;
       return [r * Math.cos(th), r * Math.sin(th), 0.4 * P.b * th]; } },
-  { id: 'Catenoid', desc: 'Minimal surface of revolution', uses: ['a'], fn: (u, v, P) => { const th = u * TAU, z = (v * 2 - 1) * 1.4, c = P.a / 2;
+  { id: 'Catenoid', desc: 'Minimal surface of revolution', uses: ['a'], labels: { a: 'Radius' }, params: [['catenoidHeight', 'Height', '', 1.4, 0.2, 3, 0.01]], fn: (u, v, P) => { const th = u * TAU, z = (v * 2 - 1) * P.catenoidHeight, c = P.a / 2;
       return [c * Math.cosh(z) * Math.cos(th), c * Math.cosh(z) * Math.sin(th), c * z * 1.3]; } },
-  { id: 'Enneper', desc: 'Self-intersecting minimal surface', uses: ['a'], fn: (u, v, P) => { const r = u * 1.4, th = v * TAU, k = 0.45 * P.a;
+  { id: 'Enneper', desc: 'Self-intersecting minimal surface', uses: ['a'], labels: { a: 'Size' }, params: [['enneperExtent', 'Domain Size', '', 1.4, 0.3, 3, 0.01]], fn: (u, v, P) => { const r = u * P.enneperExtent, th = v * TAU, k = 0.45 * P.a;
       const x = r * Math.cos(th), y = r * Math.sin(th);
       return [k * (x - x * x * x / 3 + x * y * y), k * (y - y * y * y / 3 + y * x * x), k * (x * x - y * y)]; } },
-  { id: "Dini's Surface", desc: 'Twisted pseudosphere', uses: ['a', 'b'], fn: (u, v, P) => { const a = u * 4 * Math.PI, b = 0.1 + v * 1.9, k = P.a / 2;
+  { id: "Dini's Surface", desc: 'Twisted pseudosphere', uses: ['a', 'b'], labels: { a: 'Radius', b: 'Pitch' }, params: [['diniTurns', 'Turns', '', 2, 0.25, 8, 0.25]], fn: (u, v, P) => { const a = u * TAU * P.diniTurns, b = 0.1 + v * 1.9, k = P.a / 2;
       return [k * Math.cos(a) * Math.sin(b), k * Math.sin(a) * Math.sin(b), k * (Math.cos(b) + Math.log(Math.tan(b / 2)) + 0.2 * P.b * a)]; } },
-  { id: 'Seashell', desc: 'Logarithmic spiral shell', uses: ['a'], fn: (u, v, P) => { const a = u * 6 * Math.PI, b = v * TAU, k = 0.55 * P.a / 2;
-      const e1 = Math.exp(a / (6 * Math.PI)), c2 = Math.cos(b / 2) ** 2;
+  { id: 'Seashell', desc: 'Logarithmic spiral shell', uses: ['a'], labels: { a: 'Size' }, params: [['shellTurns', 'Turns', '', 3, 0.5, 8, 0.25], ['shellGrowth', 'Growth', '', 1, 0.1, 2, 0.01]], fn: (u, v, P) => { const a = u * TAU * P.shellTurns, g = P.shellGrowth, b = v * TAU, k = 0.55 * P.a / 2;
+      const e1 = Math.exp(g * a / (6 * Math.PI)), c2 = Math.cos(b / 2) ** 2;
       return [k * 2 * (1 - e1) * Math.cos(a) * c2, k * 2 * (-1 + e1) * Math.sin(a) * c2,
-        k * (1 - Math.exp(a / (3 * Math.PI)) - Math.sin(b) + e1 * Math.sin(b))]; } },
-  { id: 'Superellipsoid', desc: 'Superquadric — exponent q/3', uses: ['a', 'q'], fn: (u, v, P) => { const th = u * TAU - Math.PI, ph = v * Math.PI - Math.PI / 2, e = Math.max(0.1, P.q / 3);
-      return [P.a * spow(Math.cos(ph), e) * spow(Math.cos(th), e), P.a * spow(Math.cos(ph), e) * spow(Math.sin(th), e), P.a * spow(Math.sin(ph), e)]; } },
-  { id: 'Hyperboloid', desc: 'One-sheet hyperboloid', uses: ['a', 'b'], fn: (u, v, P) => { const th = u * TAU, z = (v * 2 - 1) * 1.2, k = 0.6 * P.a;
+        k * (1 - Math.exp(g * a / (3 * Math.PI)) - Math.sin(b) + e1 * Math.sin(b))]; } },
+  { id: 'Superellipsoid', desc: 'Superquadric — box, sphere, star', uses: ['a'], labels: { a: 'Radius' }, params: [['superE1', 'Exponent', ' 1', 0.4, 0.1, 4, 0.01], ['superE2', 'Exponent', ' 2', 0.4, 0.1, 4, 0.01]], fn: (u, v, P) => { const th = u * TAU - Math.PI, ph = v * Math.PI - Math.PI / 2, e = P.superE1, f = P.superE2;
+      return [P.a * spow(Math.cos(ph), e) * spow(Math.cos(th), f), P.a * spow(Math.cos(ph), e) * spow(Math.sin(th), f), P.a * spow(Math.sin(ph), e)]; } },
+  { id: 'Hyperboloid', desc: 'One-sheet hyperboloid', uses: ['a', 'b'], labels: { a: 'Radius', b: 'Height' }, params: [['hyperExtent', 'Domain Size', '', 1.2, 0.2, 2.5, 0.01]], fn: (u, v, P) => { const th = u * TAU, z = (v * 2 - 1) * P.hyperExtent, k = 0.6 * P.a;
       return [k * Math.cosh(z) * Math.cos(th), k * Math.cosh(z) * Math.sin(th), k * 1.3 * Math.sinh(z) * P.b]; } },
-  { id: 'Twisted Torus', desc: 'Elliptic section twisted p/2 times', uses: ['a', 'b', 'p'], fn: (u, v, P) => { const th = u * TAU, ph = v * TAU, R = P.a;
-      const A = 0.8 * P.b, B = 0.3 * P.b, al = P.p * th / 2, ca = A * Math.cos(ph), cb = B * Math.sin(ph);
+  { id: 'Twisted Torus', desc: 'Elliptic section twisted p/2 times', uses: ['a', 'b', 'p'], labels: { a: 'Major Radius', b: 'Minor Radius', p: 'Twist' }, params: [['twistRatio', 'Section Ratio', '', 0.375, 0.05, 1, 0.005]], fn: (u, v, P) => { const th = u * TAU, ph = v * TAU, R = P.a;
+      const A = 0.8 * P.b, B = A * P.twistRatio, al = P.p * th / 2, ca = A * Math.cos(ph), cb = B * Math.sin(ph);
       const c1 = ca * Math.cos(al) - cb * Math.sin(al), c2 = ca * Math.sin(al) + cb * Math.cos(al);
       return [(R + c1) * Math.cos(th), (R + c1) * Math.sin(th), c2]; } }
 ];
 
 // -------------------------------------------------------------- explicit --
-// f(x, y) → z on the square [-R, R]²
+// f(x, y, P) → z on the square [-R, R]² (× explicitExtent)
 export const EXPLICIT = [
-  { id: 'Monkey Saddle', desc: 'z = x³ − 3xy²', R: 1.6, f: (x, y) => x * x * x - 3 * x * y * y },
-  { id: 'Saddle', desc: 'z = (x² − y²) / 3', R: 2.6, f: (x, y) => (x * x - y * y) / 3 },
-  { id: 'Ripple', desc: 'Damped radial wave', R: 3.5, f: (x, y) => { const r = Math.hypot(x, y); return 1.1 * Math.sin(2.2 * r) / (1 + 0.3 * r); } },
-  { id: 'Gaussian', desc: 'Bell-shaped hill', R: 3, f: (x, y) => 2.4 * Math.exp(-(x * x + y * y) / 2) }
+  { id: 'Monkey Saddle', desc: 'z = x³ − 3xy²', R: 1.6, params: [['saddleLobes', 'Lobes', '', 3, 2, 8, 1]],
+    f: (x, y, P) => { const n = P.saddleLobes; return Math.pow(Math.hypot(x, y), n) * Math.cos(n * Math.atan2(y, x)); } },
+  { id: 'Saddle', desc: 'z = (x² − y²) / 3', R: 2.6, params: [['saddleX', 'Curvature', ' X', 1, -2, 2, 0.01], ['saddleY', 'Curvature', ' Y', -1, -2, 2, 0.01]],
+    f: (x, y, P) => (P.saddleX * x * x + P.saddleY * y * y) / 3 },
+  { id: 'Ripple', desc: 'Damped radial wave', R: 3.5, params: [['rippleFreq', 'Frequency', '', 2.2, 0.1, 8, 0.01], ['rippleDamp', 'Damping', '', 0.3, 0, 3, 0.01], ['ripplePhase', 'Phase', '', 0, 0, 6.28, 0.01]],
+    f: (x, y, P) => { const r = Math.hypot(x, y); return 1.1 * Math.sin(P.rippleFreq * r + P.ripplePhase) / (1 + P.rippleDamp * r); } },
+  { id: 'Gaussian', desc: 'Bell-shaped hill', R: 3, params: [['gaussX', 'Spread', ' X', 1, 0.1, 3, 0.01], ['gaussY', 'Spread', ' Y', 1, 0.1, 3, 0.01]],
+    f: (x, y, P) => 2.4 * Math.exp(-((x / P.gaussX) ** 2 + (y / P.gaussY) ** 2) / 2) }
 ];
 
 // -------------------------------------------------------------- implicit --
 // F(x, y, z) < 0 inside, > 0 outside; bound(P) → half-size of the sampling box
 export const IMPLICIT = [
-  { id: 'Implicit Sphere', name: 'Sphere', uses: ['a'], desc: 'x² + y² + z² = a²', bound: (P) => P.a * 1.15,
+  { id: 'Implicit Sphere', name: 'Sphere', uses: ['a'], labels: { a: 'Radius' }, desc: 'x² + y² + z² = a²', bound: (P) => P.a * 1.15,
     F: (x, y, z, P) => x * x + y * y + z * z - P.a * P.a },
-  { id: 'Implicit Torus', name: 'Torus', uses: ['a', 'b'], desc: 'Donut shape', bound: (P) => P.a + 0.7 * P.b + 0.3,
+  { id: 'Implicit Torus', name: 'Torus', uses: ['a', 'b'], labels: { a: 'Major Radius', b: 'Minor Radius' }, desc: 'Donut shape', bound: (P) => P.a + 0.7 * P.b + 0.3,
     F: (x, y, z, P) => { const q = Math.hypot(x, y) - P.a; const r = 0.7 * P.b; return q * q + z * z - r * r; } },
-  { id: 'Cylinder', uses: ['a'], desc: 'Capped cylinder along z', bound: (P) => P.a * 0.8 + 0.3,
-    F: (x, y, z, P) => Math.max(Math.hypot(x, y) - P.a / 2, Math.abs(z) - P.a * 0.75) },
-  { id: 'Cone', uses: ['a'], desc: 'Double cone at origin', bound: (P) => P.a * 0.85 + 0.3,
-    F: (x, y, z, P) => Math.max(Math.hypot(x, y) - 0.6 * Math.abs(z), Math.abs(z) - P.a * 0.8) },
-  { id: "Goursat's Tangle", uses: ['a'], desc: 'Quartic surface with cubic symmetry', bound: (P) => 3 * P.a / 2,
+  { id: 'Cylinder', uses: ['a'], labels: { a: 'Size' },
+    params: [['cylRadius', 'Radius', '', 0.5, 0.05, 2, 0.01], ['cylHeight', 'Height', '', 1.5, 0.1, 4, 0.01]], desc: 'Capped cylinder along z', bound: (P) => P.a * (Math.max(P.cylRadius, P.cylHeight / 2) + 0.05) + 0.3,
+    F: (x, y, z, P) => Math.max(Math.hypot(x, y) - P.a * P.cylRadius, Math.abs(z) - P.a * P.cylHeight / 2) },
+  { id: 'Cone', uses: ['a'], labels: { a: 'Size' },
+    params: [['coneSlope', 'Slope', '', 0.6, 0.1, 2, 0.01], ['coneHeight', 'Height', '', 1.6, 0.2, 4, 0.01]], desc: 'Double cone at origin', bound: (P) => P.a * (P.coneHeight / 2 * Math.max(1, P.coneSlope) + 0.05) + 0.3,
+    F: (x, y, z, P) => Math.max(Math.hypot(x, y) - P.coneSlope * Math.abs(z), Math.abs(z) - P.a * P.coneHeight / 2) },
+  { id: "Goursat's Tangle", uses: ['a'], labels: { a: 'Size' },
+    params: [['tangleLevel', 'Level', '', 11.8, 5, 18, 0.1]], desc: 'Quartic surface with cubic symmetry', bound: (P) => 3 * P.a / 2,
     F: (x, y, z, P) => { const s = 2 / P.a; x *= s; y *= s; z *= s;
-      return x ** 4 + y ** 4 + z ** 4 - 5 * (x * x + y * y + z * z) + 11.8; } },
-  { id: 'Gyroid', uses: ['a'], desc: 'Triply periodic minimal sheet', bound: (P) => 1.35 * P.a + 0.2,
-    F: (x, y, z, P) => { const f = 1.6; const g = Math.sin(f * x) * Math.cos(f * y) + Math.sin(f * y) * Math.cos(f * z) + Math.sin(f * z) * Math.cos(f * x);
-      return Math.max(Math.abs(g) - 0.32, Math.hypot(x, y, z) - 1.3 * P.a); } },
-  { id: 'Heart', uses: ['a'], desc: 'Taubin heart surface', bound: (P) => 1.4 * P.a / 1.2,
-    F: (x, y, z, P) => { const s = 1.2 / P.a; x *= s; y *= s; z *= s;
+      return x ** 4 + y ** 4 + z ** 4 - 5 * (x * x + y * y + z * z) + P.tangleLevel; } },
+  { id: 'Gyroid', uses: ['a'], labels: { a: 'Size' },
+    params: [['gyroidFreq', 'Frequency', '', 1.6, 0.4, 5, 0.01], ['gyroidThickness', 'Thickness', '', 0.32, 0.05, 1.2, 0.01], ['gyroidExtent', 'Radius', '', 1.3, 0.4, 2.5, 0.01]], desc: 'Triply periodic minimal sheet', bound: (P) => (P.gyroidExtent + 0.05) * P.a + 0.2,
+    F: (x, y, z, P) => { const f = P.gyroidFreq; const g = Math.sin(f * x) * Math.cos(f * y) + Math.sin(f * y) * Math.cos(f * z) + Math.sin(f * z) * Math.cos(f * x);
+      return Math.max(Math.abs(g) - P.gyroidThickness, Math.hypot(x, y, z) - P.gyroidExtent * P.a); } },
+  { id: 'Heart', uses: ['a'], labels: { a: 'Size' },
+    params: [['heartDepth', 'Depth', '', 1, 0.4, 1.8, 0.01]], desc: 'Taubin heart surface', bound: (P) => 1.4 * P.a / 1.2 * Math.max(1, 0.75 * P.heartDepth),
+    F: (x, y, z, P) => { const s = 1.2 / P.a; x *= s; y *= s / P.heartDepth; z *= s;
       const k = x * x + 2.25 * y * y + z * z - 1; return k * k * k - x * x * z * z * z - 0.1125 * y * y * z * z * z; } }
 ];
 
@@ -122,8 +148,13 @@ export const CUSTOM = [
 
 // ---------------------------------------------------------------- models --
 export const MODELS = [
-  { id: 'KREATV', desc: 'TV — plays a video, physics-enabled' }
+  { id: 'KREATV', desc: 'TV — plays a video, physics-enabled', uses: ['a'], labels: { a: 'Size' },
+    params: [['tvWidth', 'Width', '', 1, 0.4, 2.5, 0.01], ['tvHeight', 'Height', '', 1, 0.4, 2.5, 0.01], ['tvDepth', 'Depth', '', 1, 0.3, 4, 0.01],
+      ['tvStand', 'Stand Height', '', 1, 0.2, 4, 0.01], ['tvFrame', 'Frame Width', '', 1, 0.3, 3, 0.01]] }
 ];
+
+const RIBBON = { id: 'BaskınFoil', desc: 'Ribbon with varying width', uses: ['a', 'b', 'p', 'q', 'magnitude'], labels: KNOT_LABELS,
+  params: [['foilMin', 'Minimum Width', '', 0.25, 0, 1, 0.01], ['foilWaves', 'Lobes', ' (0 = q)', 0, 0, 30, 1]] };
 
 export const SHAPE_GROUPS = [
   { key: 'models', title: 'Objects', color: '#ff9f43', items: MODELS },
@@ -141,8 +172,23 @@ IMPLICIT.forEach(d => byId.set(d.id, { kind: 'implicit', def: d }));
 byId.set('Custom Parametric', { kind: 'custom-parametric' });
 byId.set('Custom Implicit', { kind: 'custom-implicit' });
 byId.set('Custom Explicit', { kind: 'custom-explicit' });
-byId.set('BaskınFoil', { kind: 'ribbon' });
+byId.set('BaskınFoil', { kind: 'ribbon', def: RIBBON });
 MODELS.forEach(d => byId.set(d.id, { kind: 'tv', def: d }));
+// Imported models are added from the library, not from the Object Type list.
+byId.set('Model', { kind: 'model', def: { id: 'Model', uses: ['a'], labels: { a: 'Size' } } });
+
+// Values shared by all shapes of a kind.
+const SCALE_PARAMS = [['scaleX', 'Scale', ' X', 1, 0.1, 4, 0.01], ['scaleY', 'Scale', ' Y', 1, 0.1, 4, 0.01], ['scaleZ', 'Scale', ' Z', 1, 0.1, 4, 0.01]];
+const RANGE_PARAMS = [['uFrom', 'Start', ' U', 0, 0, 1, 0.01], ['uTo', 'End', ' U', 1, 0, 1, 0.01], ['vFrom', 'Start', ' V', 0, 0, 1, 0.01], ['vTo', 'End', ' V', 1, 0, 1, 0.01]];
+const KIND_PARAMS = {
+  parametric: RANGE_PARAMS,
+  explicit: [['explicitExtent', 'Domain Size', '', 1, 0.2, 2, 0.01]]
+};
+// Every shape-specific row of the Object panel, in display order.
+export const SHAPE_ROWS = [
+  ...[...CURVES, RIBBON, ...PARAMETRIC, ...EXPLICIT, ...IMPLICIT, ...MODELS].flatMap(d => d.params || []),
+  ...Object.values(KIND_PARAMS).flat(), ...SCALE_PARAMS
+].map(([key, label, suffix, def, min, max, step]) => ({ key, label, suffix, def, min, max, step }));
 
 // Per-object parameters added by the shape library (joints, surface quality,
 // custom formulas). Kept in every object record so switching objects restores them.
@@ -152,7 +198,9 @@ export const SHAPE_PARAM_DEFAULTS = {
   customF: 'x^4 + y^4 + z^4 - 5*(x^2 + y^2 + z^2) + 11.8',
   customExplicit: 'sin(x) * cos(y)',
   customX: '(2 + cos(v)) * cos(u)', customY: '(2 + cos(v)) * sin(u)', customZ: 'sin(v)',
-  uMin: 0, uMax: 6.2832, vMin: 0, vMax: 6.2832
+  uMin: 0, uMax: 6.2832, vMin: 0, vMax: 6.2832,
+  modelId: '', originalMaterial: true,
+  ...Object.fromEntries(SHAPE_ROWS.map(r => [r.key, r.def]))
 };
 export const SHAPE_PARAM_KEYS = Object.keys(SHAPE_PARAM_DEFAULTS);
 
@@ -163,20 +211,27 @@ export function getShapeLabel(type){ const e = byId.get(type); return (e && e.de
 // weighting folder) and 'wireframe' (wireframe overlay toggle/colour).
 const KIND_EXTRAS = {
   curve: ['tubeRadius', 'uSegments', 'vSegments', 'joints', 'wireframe'],
-  ribbon: ['a', 'b', 'p', 'q', 'uSegments', 'magnitude'],
+  ribbon: ['uSegments', 'wireframe'],
   parametric: ['surfSegments', 'wireframe'],
   explicit: ['a', 'b', 'surfSegments', 'wireframe'],
   implicit: ['resolution', 'wireframe'],
-  'custom-parametric': ['surfSegments', 'wireframe'],
-  'custom-explicit': ['surfSegments', 'bound', 'wireframe'],
-  'custom-implicit': ['resolution', 'bound', 'wireframe'],
-  tv: ['a', 'wireframe']
+  'custom-parametric': ['customX', 'customY', 'customZ', 'uMin', 'uMax', 'vMin', 'vMax', 'surfSegments', 'wireframe'],
+  'custom-explicit': ['customExplicit', 'surfSegments', 'bound', 'wireframe'],
+  'custom-implicit': ['customF', 'resolution', 'bound', 'wireframe'],
+  model: ['originalMaterial', 'wireframe'],
+  tv: ['wireframe']
 };
 export function getShapeParams(type){
   const e = byId.get(type);
   const kind = e ? e.kind : 'curve';
   const uses = (e && e.def && e.def.uses) || [];
-  return new Set([...uses, ...(KIND_EXTRAS[kind] || [])]);
+  const own = [...((e && e.def && e.def.params) || []), ...(KIND_PARAMS[kind] || []), ...(kind === 'tv' ? [] : SCALE_PARAMS)].map(r => r[0]);
+  return new Set([...uses, ...own, ...(KIND_EXTRAS[kind] || [])]);
+}
+// What a, b, p and q mean for this shape (English, translated by the panel).
+export function getShapeLabels(type){
+  const e = byId.get(type);
+  return (e && e.def && e.def.labels) || (e && e.kind === 'explicit' ? { a: 'Size', b: 'Height' } : {});
 }
 
 export function isSurfaceKind(kind){ return kind !== 'curve' && kind !== 'ribbon' && kind !== 'tv'; }
@@ -368,10 +423,40 @@ export function buildImplicitGeometry(F, B, res){
   return pos.length ? mergeVertices(g, 1e-5) : g;
 }
 
-// Builds geometry for any non-ribbon object type.
+// BaskınFoil: ribbon along a torus knot whose width swells and shrinks.
+function ribbonGeometry(P, segs){
+  const { a, b, p, q } = P;
+  const at = (i) => { const t = (i % segs) / segs * TAU, r = a + b * Math.cos(q * t);
+    return new THREE.Vector3(r * Math.cos(p * t), b * Math.sin(q * t), r * Math.sin(p * t)); };
+  const pos = [], idx = [];
+  for (let i = 0; i < segs; i++){
+    const pt = at(i), tan = at(i + 1).sub(pt).normalize();
+    const wave = Math.sin(i / segs * TAU * (P.foilWaves || q)) * 0.5 + 0.5;
+    const half = 0.2 * P.magnitude * (P.foilMin + (1 - P.foilMin) * wave);
+    const up = Math.abs(tan.y) > 0.95 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const side = up.cross(tan).normalize();
+    for (const k of [-half, half]) pos.push(pt.x + side.x * k, pt.y + side.y * k, pt.z + side.z * k);
+    const i2 = (i + 1) % segs;
+    idx.push(i * 2, i * 2 + 1, i2 * 2, i * 2 + 1, i2 * 2 + 1, i2 * 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Builds geometry for any object type, stretched by its X/Y/Z scale.
+export function buildShapeGeometry(params, opts = {}){
+  const P = { magnitude: 1, ...SHAPE_PARAM_DEFAULTS, ...params };
+  const built = buildUnscaled(P, opts);
+  if (built.kind !== 'tv' && (P.scaleX !== 1 || P.scaleY !== 1 || P.scaleZ !== 1)) built.geometry.scale(P.scaleX, P.scaleY, P.scaleZ);
+  return built;
+}
+
 // Returns { geometry, kind, error } — on a bad custom formula, geometry is a
 // small placeholder sphere and `error` carries the message.
-export function buildShapeGeometry(P, opts = {}){
+function buildUnscaled(P, opts){
   const type = P.objectType;
   const kind = getShapeKind(type);
   const entry = byId.get(type);
@@ -389,11 +474,24 @@ export function buildShapeGeometry(P, opts = {}){
         : new THREE.TubeGeometry(curve, tubular, P.tubeRadius, radial, def.closed);
       return { geometry, kind };
     }
+    if (kind === 'ribbon') return { geometry: ribbonGeometry(P, Math.max(16, Math.round(opts.uSegments || P.uSegments || 400))), kind };
+    if (kind === 'model'){
+      const model = getLoadedModel(P.modelId);
+      if (!model) throw new Error('Model is not loaded');
+      // Unscaled copies share one geometry; a resized one needs its own.
+      const resized = P.a !== 2 || P.scaleX !== 1 || P.scaleY !== 1 || P.scaleZ !== 1;
+      return { geometry: resized ? model.geometry.clone().scale(P.a / 2, P.a / 2, P.a / 2) : model.geometry, kind };
+    }
     if (kind === 'tv') return { geometry: buildKreaTvGeometry(P), kind };
-    if (kind === 'parametric') return { geometry: parametricGeometry((u, v) => entry.def.fn(u, v, P), segs), kind };
+    if (kind === 'parametric'){
+      // Only part of the surface can be drawn; an empty range would be invisible.
+      const span = (a, b) => Math.abs(b - a) < 0.01 ? 0.01 : b - a;
+      const du = span(P.uFrom, P.uTo), dv = span(P.vFrom, P.vTo);
+      return { geometry: parametricGeometry((u, v) => entry.def.fn(P.uFrom + du * u, P.vFrom + dv * v, P), segs), kind };
+    }
     if (kind === 'explicit'){
-      const R = entry.def.R * (P.a / 2);
-      return { geometry: parametricGeometry((u, v) => { const x = (u * 2 - 1) * R, y = (v * 2 - 1) * R; return [x, y, entry.def.f(x / (P.a / 2), y / (P.a / 2)) * (P.a / 2) * P.b]; }, segs), kind };
+      const R = entry.def.R * P.explicitExtent * (P.a / 2);
+      return { geometry: parametricGeometry((u, v) => { const x = (u * 2 - 1) * R, y = (v * 2 - 1) * R; return [x, y, entry.def.f(x / (P.a / 2), y / (P.a / 2), P) * (P.a / 2) * P.b]; }, segs), kind };
     }
     if (kind === 'implicit') return { geometry: buildImplicitGeometry((x, y, z) => entry.def.F(x, y, z, P), entry.def.bound(P), res), kind };
     if (kind === 'custom-parametric'){

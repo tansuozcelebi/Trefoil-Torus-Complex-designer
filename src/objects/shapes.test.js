@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import {
   compileExpression, buildShapeGeometry, buildImplicitGeometry, buildWeightedTube,
-  jointRadiusFactor, OBJECT_TYPES, getShapeKind, CURVES, getShapeParams
+  jointRadiusFactor, OBJECT_TYPES, getShapeKind, CURVES, getShapeParams, getShapeLabels, SHAPE_ROWS
 } from './shapes.js';
 
 const base = {
@@ -121,12 +121,45 @@ describe('getShapeParams', () => {
     ['a', 'b', 'p', 'q', 'tubeRadius', 'joints'].forEach(k => expect(tre.has(k), k).toBe(true));
     expect(tre.has('surfSegments')).toBe(false);
     const sph = getShapeParams('Sphere');
-    expect([...sph].sort()).toEqual(['a', 'surfSegments', 'wireframe']);
+    expect([...sph].sort()).toEqual(['a', 'scaleX', 'scaleY', 'scaleZ', 'surfSegments', 'uFrom', 'uTo', 'vFrom', 'vTo', 'wireframe']);
     const tv = getShapeParams('KREATV');
-    expect([...tv].sort()).toEqual(['a', 'wireframe']);
+    expect([...tv].sort()).toEqual(['a', 'tvDepth', 'tvFrame', 'tvHeight', 'tvStand', 'tvWidth', 'wireframe']);
     const foil = getShapeParams('BaskınFoil');
     expect(foil.has('magnitude')).toBe(true);
-    expect(foil.has('wireframe')).toBe(false);
+    expect(foil.has('wireframe')).toBe(true);
     expect(getShapeParams('Custom Implicit').has('bound')).toBe(true);
   });
+});
+
+describe('shape parameters', () => {
+  const positions = (P) => Array.from(buildShapeGeometry(P).geometry.attributes.position.array);
+  it('uses every row key once', () => {
+    const keys = SHAPE_ROWS.map(r => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    const all = new Set(OBJECT_TYPES.flatMap(t => [...getShapeParams(t)]));
+    keys.forEach(k => expect(all.has(k), k).toBe(true));
+  });
+  it('names a, b, p and q for every built-in shape that has them', () => {
+    OBJECT_TYPES.filter(t => !t.startsWith('Custom')).forEach(t => {
+      ['a', 'b', 'p', 'q'].filter(k => getShapeParams(t).has(k)).forEach(k => expect(getShapeLabels(t)[k], `${t}.${k}`).toBeTruthy());
+    });
+  });
+  // Every number shown for a shape must change it, and stay finite at both ends.
+  OBJECT_TYPES.filter(t => !t.startsWith('Custom')).forEach(type => it(`${type}: all rows have an effect`, () => {
+    const P = { ...base, uSegments: 60, vSegments: 8, surfSegments: 14, resolution: 16, objectType: type };
+    const before = positions(P);
+    const own = SHAPE_ROWS.filter(r => getShapeParams(type).has(r.key));
+    const shared = ['a', 'b', 'p', 'q', 'tubeRadius', 'magnitude'].filter(k => getShapeParams(type).has(k)).map(key => ({ key, min: P[key] ?? 1, max: (P[key] ?? 1) + 1 }));
+    [...own, ...shared].forEach(({ key, min, max, def }) => {
+      const ends = [min, max].map(v => {
+        const built = buildShapeGeometry({ ...P, [key]: v });
+        expect(built.error, `${key}=${v}`).toBeUndefined();
+        const a = Array.from(built.geometry.attributes.position.array);
+        expect(a.length, `${key}=${v}`).toBeGreaterThan(0);
+        expect(a.every(Number.isFinite), `${key}=${v}`).toBe(true);
+        return a;
+      });
+      expect(ends.some(a => a.length !== before.length || a.some((x, i) => Math.abs(x - before[i]) > 1e-4)), key).toBe(true);
+    });
+  }));
 });

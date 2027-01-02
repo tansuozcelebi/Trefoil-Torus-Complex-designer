@@ -1,4 +1,6 @@
 import { SURFACE_DEFAULTS } from '../objects/surfaceTexture.js';
+import { ensureModel } from '../objects/models.js';
+import { createStudioEnvironment } from '../core/studioEnvironment.js';
 import * as THREE from 'three';
 import { buildShapeGeometry, SHAPE_PARAM_DEFAULTS, SHAPE_PARAM_KEYS } from '../objects/shapes.js';
 
@@ -22,7 +24,7 @@ export function saveUserPresets(arr){
 // Create preset thumbnail. One shared offscreen renderer is reused for every
 // thumbnail: creating a WebGL context per card can exhaust the browser's context
 // limit and drop the main scene's context.
-let _thumbRenderer = null;
+let _thumbRenderer = null, _thumbEnv = null;
 function thumbRenderer(w, h){
   if (!_thumbRenderer){
     _thumbRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -31,41 +33,14 @@ function thumbRenderer(w, h){
   return _thumbRenderer;
 }
 
-function ribbonThumbGeometry(P){
-  const a = P.a ?? 2, b = P.b ?? 1, p = P.p ?? 2, q = P.q ?? 3, mag = P.magnitude ?? 1.0;
-  const segs = 180, halfW = 0.15 * mag;
-  const positions = new Float32Array(segs * 2 * 3);
-  const indices = [];
-  const pts = [];
-  for (let i = 0; i < segs; i++){
-    const t = (i / segs) * Math.PI * 2;
-    pts.push(new THREE.Vector3((a + b * Math.cos(q * t)) * Math.cos(p * t), b * Math.sin(q * t), (a + b * Math.cos(q * t)) * Math.sin(p * t)));
-  }
-  for (let i = 0; i < segs; i++){
-    const tan = new THREE.Vector3().subVectors(pts[(i + 1) % segs], pts[i]).normalize();
-    let side = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), tan).normalize();
-    if (side.lengthSq() < 1e-5) side = new THREE.Vector3(1, 0, 0);
-    const l = pts[i].clone().addScaledVector(side, -halfW), r = pts[i].clone().addScaledVector(side, halfW);
-    positions.set([l.x, l.y, l.z], i * 6); positions.set([r.x, r.y, r.z], i * 6 + 3);
-    const i2 = (i + 1) % segs;
-    indices.push(i * 2, i * 2 + 1, i2 * 2, i * 2 + 1, i2 * 2 + 1, i2 * 2);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  g.setIndex(indices);
-  g.computeVertexNormals();
-  return g;
-}
-
 export async function createPresetThumbnail(preset){
   try {
     const w = 160, h = 120;
     const P = { a: 2, b: 1, p: 2, q: 3, tubeRadius: 0.25, vSegments: 10, ...SHAPE_PARAM_DEFAULTS, ...(preset.params || {}), objectType: preset.type || 'Trefoil' };
-    let geo;
-    if (P.objectType === 'BaskınFoil') geo = ribbonThumbGeometry(P);
-    else geo = buildShapeGeometry(P, { uSegments: 180, surfSegments: 40, resolution: 28 }).geometry;
+    const model = P.objectType === 'Model' ? await ensureModel(P.modelId) : null;
+    const geo = buildShapeGeometry(P, { uSegments: 180, surfSegments: 40, resolution: 28 }).geometry;
     // fit the shape into a fixed-size frame
-    geo.center();
+    if (!model) geo.center();
     geo.computeBoundingSphere();
     const s = 1.7 / (geo.boundingSphere.radius || 1);
     const scn = new THREE.Scene();
@@ -73,7 +48,8 @@ export async function createPresetThumbnail(preset){
     cam.position.set(3, 2, 4);
     cam.lookAt(0, 0, 0);
     const mat = new THREE.MeshStandardMaterial({ color: 0x5fb3ff, metalness: 0.8, roughness: 0.25, side: THREE.DoubleSide });
-    const mesh = new THREE.Mesh(geo, mat);
+    const own = model?.original && P.originalMaterial;
+    const mesh = new THREE.Mesh(geo, own ? model.materials : mat);
     mesh.scale.setScalar(s);
     scn.add(mesh);
     const light = new THREE.DirectionalLight(0xffffff, 1.2);
@@ -81,6 +57,7 @@ export async function createPresetThumbnail(preset){
     scn.add(light);
     scn.add(new THREE.AmbientLight(0xffffff, 0.45));
     const r = thumbRenderer(w, h);
+    if (own) scn.environment = _thumbEnv || (_thumbEnv = createStudioEnvironment(r)); // metals need something to reflect
     r.setClearColor(0x000000, 0);
     r.render(scn, cam);
     const url = r.domElement.toDataURL('image/png');

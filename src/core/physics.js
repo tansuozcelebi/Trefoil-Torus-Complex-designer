@@ -1,15 +1,25 @@
 import * as CANNON from 'cannon-es';
+import { buildHeightMap, useFastContacts } from './contacts.js';
+
+// The shapes are about 6 units across. With 1 unit = 1 m they would fall like
+// 6 m giants, which looks like slow motion; at about 1/3 m per unit they move
+// like objects you could hold.
+const GRAVITY = 30;
+const FINE_STEP = 1 / 120, COARSE_STEP = 1 / 60;
+const MAX_FRAME = 0.25; // longest pause (s) that is caught up with
 
 // Lightweight rigid-body physics for the scene objects.
 // Each object gets a sphere collider (from its bounding sphere) so objects
 // fall under gravity, rest on the ground and collide with each other.
 export function createPhysics(groundY){
-  const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+  const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -GRAVITY, 0) });
   world.broadphase = new CANNON.SAPBroadphase(world);
   world.allowSleep = true;
+  world.solver.iterations = 12;
+  useFastContacts(world);
 
   const mat = new CANNON.Material('obj');
-  const contact = new CANNON.ContactMaterial(mat, mat, { friction: 0.35, restitution: 0.4 });
+  const contact = new CANNON.ContactMaterial(mat, mat, { friction: 0.4, restitution: 0.35 });
   world.addContactMaterial(contact);
   world.defaultContactMaterial = contact;
 
@@ -41,17 +51,33 @@ export function createPhysics(groundY){
     _groundContactCb(link.mesh, Math.abs(other.velocity.y), p.x, p.z);
   });
 
-  const links = []; // { mesh, body }
+  const links = []; // { mesh, body, mass }
+
+  // Water level, if any: below it objects are slowed down and partly carried.
+  let waterY = null;
+  function setWater(y){ waterY = y ?? null; }
+
+  // Bigger and thicker objects are heavier (kept within a range the solver
+  // handles well).
+  function massOf(boxes, spheres, radius){
+    let v = 0;
+    for (const b of boxes) v += 8 * b.hx * b.hy * b.hz;
+    for (const s of spheres) v += 4.19 * s.r ** 3;
+    if (!v) v = 4.19 * radius ** 3;
+    return Math.min(6, Math.max(0.5, Math.cbrt(v)));
+  }
 
   // spec: { spheres: [{x,y,z,r}, ...], boxes: [{x,y,z,hx,hy,hz}, ...] } for a
   // compound collider that hugs the shape, or { radius } for a single bounding
   // sphere (fallback).
   function addBody(mesh, spec){
     const body = new CANNON.Body({
-      mass: 1,
+      mass: 1, // set below
       material: mat,
-      linearDamping: 0.05,
-      angularDamping: 0.2
+      linearDamping: 0.02,
+      angularDamping: 0.12,
+      sleepSpeedLimit: 0.25,
+      sleepTimeLimit: 0.6
     });
     const boxes = (spec && Array.isArray(spec.boxes)) ? spec.boxes : [];
     const spheres = (spec && Array.isArray(spec.spheres)) ? spec.spheres : [];
@@ -65,21 +91,23 @@ export function createPhysics(groundY){
     } else {
       body.addShape(new CANNON.Sphere(Math.max(0.25, (spec && spec.radius) || 1)));
     }
+    const mass = massOf(boxes, spheres, Math.max(0.25, (spec && spec.radius) || 1));
+    body.mass = mass;
     body.updateMassProperties(); // recompute inertia now that shapes are added
     body.position.set(mesh.position.x, mesh.position.y, mesh.position.z);
     const q = mesh.quaternion;
     body.quaternion.set(q.x, q.y, q.z, q.w);
     world.addBody(body);
-    links.push({ mesh, body });
+    links.push({ mesh, body, mass });
     return body;
   }
 
   let _held = null;                       // currently grabbed link
   const _heldPrev = new CANNON.Vec3();    // previous grabbed position (for velocity)
 
-  function setKinematic(body, on){
+  function setKinematic({ body, mass }, on){
     body.type = on ? CANNON.Body.KINEMATIC : CANNON.Body.DYNAMIC;
-    body.mass = on ? 0 : 1;
+    body.mass = on ? 0 : mass;
     body.updateMassProperties();
     body.velocity.set(0, 0, 0);
     body.angularVelocity.set(0, 0, 0);
@@ -87,10 +115,43 @@ export function createPhysics(groundY){
   }
 
   function clear(){
-    if (_held && _held.body) setKinematic(_held.body, false);
+    if (_held && _held.body) setKinematic(_held, false);
     _held = null;
+    pending = 0;
     for (const l of links) world.removeBody(l.body);
     links.length = 0;
+  }
+
+  // Advance by real time in small fixed steps, so the speed is the same at any
+  // frame rate. (World.step drops time when a frame runs late: slow motion.)
+  let pending = 0, h = FINE_STEP, cost = 0; // cost: ms per step, averaged
+  function advance(dt){
+    pending += dt;
+    // Too much for this device at the fine step? Halve the work, keep the pace.
+    if (h === FINE_STEP && cost > FINE_STEP * 1000 * 0.5) h = COARSE_STEP;
+    else if (h === COARSE_STEP && cost < FINE_STEP * 1000 * 0.25) h = FINE_STEP;
+    const t0 = performance.now(), budget = Math.max(12, dt * 1000 * 0.7);
+    let n = 0;
+    while (pending >= h){
+      if (waterY !== null) applyWater();
+      world.step(h);
+      pending -= h;
+      n++;
+      if (performance.now() - t0 > budget){ pending %= h; break; }
+    }
+    if (n) cost += ((performance.now() - t0) / n - cost) * 0.2;
+  }
+
+  const _force = new CANNON.Vec3();
+  function applyWater(){
+    for (const { body } of links){
+      if (body.type !== CANNON.Body.DYNAMIC) continue;
+      const { lowerBound: lo, upperBound: hi } = body.aabb;
+      const depth = Math.min(1, Math.max(0, (waterY - lo.y) / Math.max(0.01, hi.y - lo.y))); // share under water
+      body.linearDamping = 0.02 + 0.83 * depth;
+      body.angularDamping = 0.12 + 0.68 * depth;
+      if (depth > 0 && body.sleepState !== CANNON.Body.SLEEPING) body.applyForce(_force.set(0, body.mass * GRAVITY * 0.7 * depth, 0));
+    }
   }
 
   function step(dt, heldMesh){
@@ -100,12 +161,12 @@ export function createPhysics(groundY){
     // mass) so it shoves the other bodies out of the way instead of passing
     // through them, and is released back to a normal falling body on drop.
     if (heldLink !== _held){
-      if (_held && _held.body) setKinematic(_held.body, false);
-      if (heldLink && heldLink.body){ setKinematic(heldLink.body, true); _heldPrev.copy(heldLink.body.position); }
+      if (_held && _held.body) setKinematic(_held, false);
+      if (heldLink && heldLink.body){ setKinematic(heldLink, true); _heldPrev.copy(heldLink.body.position); }
       _held = heldLink;
     }
 
-    const d = Math.min(0.05, dt || 1 / 60);
+    const d = Math.min(MAX_FRAME, dt || 1 / 60);
 
     if (heldLink){
       // Drive the grabbed body from the mesh (moved by the gizmo). A velocity
@@ -119,11 +180,14 @@ export function createPhysics(groundY){
       _heldPrev.set(m.position.x, m.position.y, m.position.z);
     }
 
-    world.step(1 / 60, d, 4);
+    advance(d);
+    const t = pending / h; // blend the last two steps so motion stays smooth
 
     for (const l of links){
       if (l === heldLink) continue; // the gizmo owns the grabbed mesh's transform
-      const p = l.body.position, q = l.body.quaternion;
+      const b = l.body, p = b.interpolatedPosition, q = b.interpolatedQuaternion;
+      if (b.sleepState === CANNON.Body.SLEEPING){ p.copy(b.position); q.copy(b.quaternion); }
+      else { b.previousPosition.lerp(b.position, t, p); b.previousQuaternion.slerp(b.quaternion, t, q); }
       l.mesh.position.set(p.x, p.y, p.z);
       l.mesh.quaternion.set(q.x, q.y, q.z, q.w);
     }
@@ -143,6 +207,7 @@ export function createPhysics(groundY){
     const shape = new CANNON.Trimesh(vertices, indices);
     terrainBody = new CANNON.Body({ type: CANNON.Body.STATIC, material: mat });
     terrainBody.addShape(shape);
+    terrainBody.heightMap = buildHeightMap(vertices, indices);
     world.addBody(terrainBody);
     // Drop the flat plane below the terrain so it only catches run-off.
     groundBody.position.set(0, baseGroundY - 12, 0);
@@ -153,5 +218,5 @@ export function createPhysics(groundY){
     groundBody.position.set(0, baseGroundY, 0);
   }
 
-  return { world, addBody, clear, step, setGroundY, setTerrain, clearTerrain, onGroundContact, links };
+  return { world, addBody, clear, step, setGroundY, setWater, setTerrain, clearTerrain, onGroundContact, links };
 }

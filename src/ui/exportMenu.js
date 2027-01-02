@@ -91,7 +91,7 @@ export async function exportAsOBJ(mesh, objectName = 'Object') {
     const result = exporter.parse(mesh);
     
     // Create MTL file content
-    const material = mesh.material;
+    const material = [].concat(mesh.material)[0]; // imported models have several
     let mtlContent = `# Material file for ${objFileName}\n`;
     mtlContent += `newmtl material_${exportCode}\n`;
     
